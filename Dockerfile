@@ -31,7 +31,7 @@ LABEL org.opencontainers.image.title="cnc-mini-games-api" \
       org.opencontainers.image.version="${CNC_RELEASE_TAG}"
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates tzdata \
+    && apt-get install -y --no-install-recommends ca-certificates tzdata curl \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 --system cncgames \
     && useradd --uid 10001 --gid 10001 --system --home-dir /app --no-create-home --shell /usr/sbin/nologin cncgames \
