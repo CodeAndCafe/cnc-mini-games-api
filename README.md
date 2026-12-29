@@ -9,7 +9,7 @@ Standalone Pure Go 1.26 (`net/http` ServeMux, `pgx/v5`, `go-redis/v9`, SSE) auth
 
 ## Production Domains
 
-- **API**: `https://api.mini-games.codeandcafe.com`
+- **API**: `https://api-mini-games.codeandcafe.com`
 - **Web Arcade**: `https://mini-games.codeandcafe.com`
 
 ## Key Endpoints
@@ -50,5 +50,5 @@ ACCESS_TOKEN_SECRET=<shared-codeandcafe-jwt-secret>
 SESSION_SECRET=<strong-session-secret>
 CORS_ORIGIN=https://mini-games.codeandcafe.com
 APP_URL=https://mini-games.codeandcafe.com
-BACKEND_URL=https://api.mini-games.codeandcafe.com
+BACKEND_URL=https://api-mini-games.codeandcafe.com
 ```

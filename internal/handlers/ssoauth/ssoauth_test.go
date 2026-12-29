@@ -35,7 +35,7 @@ func makeMockIDToken(t *testing.T, claims map[string]any) string {
 
 func newTestSSOState(t *testing.T, issuerURL string) (*state.AppState, *http.ServeMux) {
 	t.Helper()
-	cb := "https://api.mini-games.codeandcafe.com/auth/rauthy/callback"
+	cb := "https://api-mini-games.codeandcafe.com/auth/rauthy/callback"
 	var rauthyCfg *config.RauthyConfig
 	if issuerURL != "" {
 		base := config.NormalizeRauthyIssuer(issuerURL)

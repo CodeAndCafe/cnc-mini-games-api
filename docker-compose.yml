@@ -1,6 +1,6 @@
 # =============================================================================
 # CNC Mini-Games API - Pre-built GHCR Container Pull Compose (Coolify / Production)
-# Production API: https://api.mini-games.codeandcafe.com
+# Production API: https://api-mini-games.codeandcafe.com
 # Production Web: https://mini-games.codeandcafe.com
 # All configuration is supplied strictly via Environment Variables (zero hidden defaults).
 # =============================================================================

@@ -34,7 +34,7 @@ func TestFromEnvDefaultsAndOverrides(t *testing.T) {
 		"SESSION_SECRET":      "sec2",
 		"CORS_ORIGIN":         "https://mini-games.codeandcafe.com",
 		"APP_URL":             "https://mini-games.codeandcafe.com",
-		"BACKEND_URL":         "https://api.mini-games.codeandcafe.com",
+		"BACKEND_URL":         "https://api-mini-games.codeandcafe.com",
 	}))
 	if cfg2.Port != 3009 || !cfg2.IsProduction || cfg2.Redis == nil || cfg2.Redis.Host() != "valkey:6379" {
 		t.Fatalf("unexpected overridden config: %+v", cfg2)
@@ -63,7 +63,7 @@ func TestValidateProductionLookupFailClosed(t *testing.T) {
 		"SESSION_SECRET":      "sess-secret",
 		"CORS_ORIGIN":         "https://mini-games.codeandcafe.com",
 		"APP_URL":             "https://mini-games.codeandcafe.com",
-		"BACKEND_URL":         "https://api.mini-games.codeandcafe.com",
+		"BACKEND_URL":         "https://api-mini-games.codeandcafe.com",
 	}
 	if err := ValidateProductionLookup(mapLookup(valid)); err != nil {
 		t.Fatalf("valid prod config rejected: %v", err)
@@ -84,7 +84,7 @@ func TestValidateProductionLookupFailClosed(t *testing.T) {
 	// Complete Rauthy config in production passes and redacts secret.
 	valid["RAUTHY_CLIENT_ID"] = "cnc-mini-games"
 	valid["RAUTHY_CLIENT_SECRET"] = "super-secret-rauthy"
-	valid["RAUTHY_CALLBACK_URL"] = "https://api.mini-games.codeandcafe.com/auth/rauthy/callback"
+	valid["RAUTHY_CALLBACK_URL"] = "https://api-mini-games.codeandcafe.com/auth/rauthy/callback"
 	if err := ValidateProductionLookup(mapLookup(valid)); err != nil {
 		t.Fatalf("complete RAUTHY_* config rejected: %v", err)
 	}
