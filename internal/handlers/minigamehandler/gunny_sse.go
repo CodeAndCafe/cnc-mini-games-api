@@ -29,11 +29,23 @@ func streamGunnyRoom(w http.ResponseWriter, r *http.Request, st *state.AppState)
 		viewerID = ident.PlayerID.String()
 	}
 
-	serveProjectedSSE(w, r, st, "mg:gunny:stream", rm.ID, func() (GunnyRoomSnapshotDTO, int64) {
+	serveProjectedSSE(w, r, st, "mg:gunny:stream", rm.ID, func() (GunnyRoomSnapshotDTO, int64, string) {
 		rm.mu.Lock()
+		if rm.closed {
+			reason := rm.closedReason
+			if reason == "" {
+				reason = "deleted"
+			}
+			rm.mu.Unlock()
+			return GunnyRoomSnapshotDTO{}, 0, reason
+		}
 		snap := rm.snapshotLocked(viewerID)
 		ver := rm.Version
 		rm.mu.Unlock()
-		return snap, ver
+		return snap, ver, ""
+	}, sseLifecycleHooks{
+		notFoundMessage: "Không tìm thấy phòng chơi Gunny",
+		onConnect:       func() bool { return rm.onSSEConnect(st, viewerID) },
+		onDisconnect:    func() { rm.onSSEDisconnect(st, viewerID) },
 	})
 }

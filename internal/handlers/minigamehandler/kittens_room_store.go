@@ -54,6 +54,9 @@ type kittensRoom struct {
 	VerifiedResult *verifier.VerifiedMatchResult
 	Version        int64
 	MatchPersisted bool
+	presence       roomPresence
+	closed         bool
+	closedReason   string
 	CreatedAt      time.Time
 	StartedAt      time.Time
 	TurnStartedAt  time.Time
@@ -127,6 +130,7 @@ func (rm *kittensRoom) snapshotLocked(viewerActorID string) KittensRoomSnapshotD
 		RequestedAI:    rm.RequestedAI,
 		AIDifficulty:   rm.AIDifficulty,
 		HostActorID:    rm.HostActorID,
+		IsHost:         viewerActorID != "" && rm.HostActorID == viewerActorID,
 		MyActorID:      myID,
 		Players:        players,
 		GameState:      gs,
@@ -201,12 +205,19 @@ func (m *KittensRoomManager) listPublicRooms(caller *CallerIdentity) []KittensRo
 	out := make([]KittensRoomSnapshotDTO, 0, len(rooms))
 	for _, rm := range rooms {
 		rm.mu.RLock()
+		if rm.closed {
+			rm.mu.RUnlock()
+			continue
+		}
 		include := false
 		if rm.Status == "waiting" && !rm.IsPrivate {
 			include = true
 		} else if callerID != "" {
 			for _, p := range rm.Players {
 				if p.ID == callerID {
+					if p.IsAI || (rm.Status == "finished" && !p.Connected) {
+						break
+					}
 					include = true
 					break
 				}
@@ -225,20 +236,7 @@ func (m *KittensRoomManager) listPublicRooms(caller *CallerIdentity) []KittensRo
 }
 
 func (m *KittensRoomManager) sweepExpired(now time.Time) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for id, rm := range m.byID {
-		rm.mu.RLock()
-		age := now.Sub(rm.UpdatedAt)
-		expired := (rm.Status == "waiting" && age > roomWaitingTTL) ||
-			(rm.Status == "playing" && age > roomPlayingTTL) ||
-			(rm.Status == "finished" && age > roomFinishedTTL)
-		rm.mu.RUnlock()
-		if expired {
-			delete(m.byID, id)
-			delete(m.byCode, rm.Code)
-		}
-	}
+	m.sweepExpiredWithState(nil, now)
 }
 
 func pickUnusedKittensAvatar(players []KittensRoomPlayerSummaryDTO, preferred kittens.AvatarID) kittens.AvatarID {
@@ -364,6 +362,7 @@ func startKittensGameLocked(ctx context.Context, st *state.AppState, rm *kittens
 	rm.StartedAt = now
 	rm.TurnStartedAt = now
 	rm.UpdatedAt = now
+	rm.touchAllHumansLocked(now)
 	rm.Version++
 	return nil
 }
@@ -385,6 +384,7 @@ func persistCompletedKittensMatchIfNeeded(ctx context.Context, st *state.AppStat
 	now := time.Now().UTC()
 	if rm.FinishedAt == nil {
 		rm.FinishedAt = &now
+		rm.touchAllHumansLocked(now)
 	}
 	rm.Status = "finished"
 	rm.UpdatedAt = now

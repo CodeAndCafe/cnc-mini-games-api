@@ -24,6 +24,9 @@ func registerGunnyJSONRoutes(mux *http.ServeMux, st *state.AppState) {
 	mux.HandleFunc("GET /api/minigames/gunny/rooms/{id}", func(w http.ResponseWriter, r *http.Request) {
 		getGunnyRoom(w, r, st)
 	})
+	mux.HandleFunc("DELETE /api/minigames/gunny/rooms/{id}", func(w http.ResponseWriter, r *http.Request) {
+		deleteGunnyRoom(w, r, st)
+	})
 	mux.HandleFunc("POST /api/minigames/gunny/rooms/{id}/join", func(w http.ResponseWriter, r *http.Request) {
 		joinGunnyRoom(w, r, st)
 	})
@@ -194,6 +197,9 @@ func createGunnyRoom(w http.ResponseWriter, r *http.Request, st *state.AppState)
 	}
 
 	mgr := gunnyManagerForState(st)
+	hostID := ident.PlayerID.String()
+	mgr.deleteSoleHostWaitingRooms(st, hostID)
+
 	mgr.mu.Lock()
 	if len(mgr.byID) >= maxActiveRooms {
 		mgr.mu.Unlock()
@@ -202,7 +208,6 @@ func createGunnyRoom(w http.ResponseWriter, r *http.Request, st *state.AppState)
 	}
 	roomID := base.GenerateUUID()
 	code := mgr.allocateUniqueCodeLocked()
-	hostID := ident.PlayerID.String()
 	now := time.Now().UTC()
 
 	rm := &gunnyRoom{
@@ -237,6 +242,7 @@ func createGunnyRoom(w http.ResponseWriter, r *http.Request, st *state.AppState)
 		StartedAt: now,
 		UpdatedAt: now,
 	}
+	rm.presence.initPlayer(hostID, now)
 
 	mgr.byID[roomID] = rm
 	mgr.byCode[code] = rm
@@ -257,6 +263,8 @@ func createGunnyRoom(w http.ResponseWriter, r *http.Request, st *state.AppState)
 			appendGunnyBotsLocked(rm, 2)
 		}
 		if startErr := startGunnyGameLocked(r.Context(), st, rm); startErr != nil {
+			rm.closed = true
+			rm.presence.clear()
 			rm.mu.Unlock()
 			mgr.deleteRoom(rm)
 			startErr.WriteResponse(w)
@@ -289,9 +297,21 @@ func getGunnyRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 		callerID = ident.PlayerID.String()
 	}
 	rm.mu.Lock()
+	if rm.closed {
+		rm.mu.Unlock()
+		apperr.StatusMessage(http.StatusNotFound, "Không tìm thấy phòng chơi Gunny").WriteResponse(w)
+		return
+	}
+	reconnected := false
+	if callerID != "" {
+		reconnected = rm.touchSeatedPlayerLocked(callerID, time.Now().UTC())
+	}
 	snap := rm.snapshotLocked(callerID)
 	rm.mu.Unlock()
 
+	if reconnected {
+		publishGunnyRoomUpdate(st, snap)
+	}
 	apperr.SetCacheControl(w, apperr.CacheControlPrivateNoStore)
 	apperr.WriteExpressJSON(w, http.StatusOK, gunnyRoomEnvelopeResponse{Room: snap})
 }
@@ -324,12 +344,22 @@ func joinGunnyRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 	}
 
 	callerID := ident.PlayerID.String()
+	now := time.Now().UTC()
 	rm.mu.Lock()
+	if rm.closed {
+		rm.mu.Unlock()
+		apperr.StatusMessage(http.StatusNotFound, "Không tìm thấy phòng chơi Gunny").WriteResponse(w)
+		return
+	}
 	for i := range rm.Players {
 		if rm.Players[i].ID == callerID {
+			reconnected := rm.touchSeatedPlayerLocked(callerID, now)
 			rm.Players[i].Connected = true
 			snap := rm.snapshotLocked(callerID)
 			rm.mu.Unlock()
+			if reconnected {
+				publishGunnyRoomUpdate(st, snap)
+			}
 			apperr.WriteExpressJSON(w, http.StatusOK, gunnyRoomEnvelopeResponse{Room: snap})
 			return
 		}
@@ -376,8 +406,9 @@ func joinGunnyRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 		Ready:       true,
 		Connected:   true,
 	})
+	rm.presence.initPlayer(callerID, now)
 	rm.Version++
-	rm.UpdatedAt = time.Now().UTC()
+	rm.UpdatedAt = now
 	snap := rm.snapshotLocked(callerID)
 	rm.mu.Unlock()
 
@@ -416,7 +447,13 @@ func updateGunnyLoadout(w http.ResponseWriter, r *http.Request, st *state.AppSta
 	}
 
 	callerID := ident.PlayerID.String()
+	now := time.Now().UTC()
 	rm.mu.Lock()
+	if rm.closed {
+		rm.mu.Unlock()
+		apperr.StatusMessage(http.StatusNotFound, "Không tìm thấy phòng chơi Gunny").WriteResponse(w)
+		return
+	}
 	if rm.Status != "waiting" {
 		rm.mu.Unlock()
 		apperr.StatusMessage(http.StatusConflict, "Không thể đổi trang bị khi trận đấu đã bắt đầu").WriteResponse(w)
@@ -434,6 +471,7 @@ func updateGunnyLoadout(w http.ResponseWriter, r *http.Request, st *state.AppSta
 		apperr.StatusMessage(http.StatusForbidden, "Bạn không ở trong phòng đấu này").WriteResponse(w)
 		return
 	}
+	rm.touchSeatedPlayerLocked(callerID, now)
 
 	if wRaw := strings.ToLower(strings.TrimSpace(body.WeaponID)); wRaw != "" {
 		if gunny.IsValidWeaponID(gunny.WeaponID(wRaw)) {
@@ -498,6 +536,11 @@ func startGunnyRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) 
 
 	callerID := ident.PlayerID.String()
 	rm.mu.Lock()
+	if rm.closed {
+		rm.mu.Unlock()
+		apperr.StatusMessage(http.StatusNotFound, "Không tìm thấy phòng chơi Gunny").WriteResponse(w)
+		return
+	}
 	if rm.HostActorID != callerID {
 		rm.mu.Unlock()
 		apperr.StatusMessage(http.StatusForbidden, "Chỉ chủ phòng mới có quyền bắt đầu trận đấu").WriteResponse(w)
@@ -550,6 +593,11 @@ func submitGunnyAction(w http.ResponseWriter, r *http.Request, st *state.AppStat
 
 	callerID := ident.PlayerID.String()
 	rm.mu.Lock()
+	if rm.closed {
+		rm.mu.Unlock()
+		apperr.StatusMessage(http.StatusNotFound, "Không tìm thấy phòng chơi Gunny").WriteResponse(w)
+		return
+	}
 	if rm.Game == nil {
 		rm.mu.Unlock()
 		apperr.StatusMessage(http.StatusConflict, "Trận đấu chưa bắt đầu").WriteResponse(w)
@@ -569,6 +617,7 @@ func submitGunnyAction(w http.ResponseWriter, r *http.Request, st *state.AppStat
 	}
 
 	now := time.Now().UTC()
+	rm.touchSeatedPlayerLocked(callerID, now)
 	turnStart := rm.TurnStartedAt
 	if turnStart.IsZero() {
 		turnStart = rm.StartedAt
@@ -620,6 +669,11 @@ func stepGunnyAI(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 
 	callerID := ident.PlayerID.String()
 	rm.mu.Lock()
+	if rm.closed {
+		rm.mu.Unlock()
+		apperr.StatusMessage(http.StatusNotFound, "Không tìm thấy phòng chơi Gunny").WriteResponse(w)
+		return
+	}
 	if rm.Game == nil {
 		rm.mu.Unlock()
 		apperr.StatusMessage(http.StatusConflict, "Trận đấu chưa bắt đầu").WriteResponse(w)
@@ -638,6 +692,8 @@ func stepGunnyAI(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 		return
 	}
 
+	now := time.Now().UTC()
+	reconnected := rm.touchSeatedPlayerLocked(callerID, now)
 	prevTurn := rm.Game.TurnNumber
 	prevActive := rm.Game.ActiveActorID
 	acted, err := rm.Game.StepAI()
@@ -647,7 +703,6 @@ func stepGunnyAI(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 		return
 	}
 	if acted {
-		now := time.Now().UTC()
 		if rm.Game.TurnNumber != prevTurn || rm.Game.ActiveActorID != prevActive {
 			rm.TurnStartedAt = now
 		}
@@ -658,119 +713,11 @@ func stepGunnyAI(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 	snap := rm.snapshotLocked(callerID)
 	rm.mu.Unlock()
 
-	if acted {
+	if acted || reconnected {
 		publishGunnyRoomUpdate(st, snap)
 	}
 	apperr.SetCacheControl(w, apperr.CacheControlPrivateNoStore)
 	apperr.WriteExpressJSON(w, http.StatusOK, gunnyStepAIResponse{Room: snap, Acted: acted})
-}
-
-// POST /api/minigames/gunny/rooms/{id}/leave
-func leaveGunnyRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) {
-	if !allowLimit(w, r, st, "mg:gunny:room:leave", 60, time.Minute) {
-		return
-	}
-	ident, ok := requireCallerIdentity(w, r, st)
-	if !ok {
-		return
-	}
-	mgr := gunnyManagerForState(st)
-	rm := mgr.getRoom(r.PathValue("id"))
-	if rm == nil {
-		apperr.StatusMessage(http.StatusNotFound, "Không tìm thấy phòng chơi Gunny").WriteResponse(w)
-		return
-	}
-
-	callerID := ident.PlayerID.String()
-	rm.mu.Lock()
-	if rm.Status == "waiting" {
-		nextPlayers := make([]GunnyRoomPlayerSummaryDTO, 0, len(rm.Players))
-		for _, p := range rm.Players {
-			if p.ID != callerID {
-				nextPlayers = append(nextPlayers, p)
-			}
-		}
-		rm.Players = nextPlayers
-		remainingHumans := 0
-		newHost := ""
-		for i := range rm.Players {
-			if !rm.Players[i].IsBot {
-				remainingHumans++
-				if newHost == "" {
-					newHost = rm.Players[i].ID
-					rm.Players[i].IsHost = true
-				}
-			}
-		}
-		if remainingHumans == 0 {
-			rm.mu.Unlock()
-			mgr.deleteRoom(rm)
-			apperr.WriteExpressJSON(w, http.StatusOK, gunnyLeaveRoomResponse{OK: true, Room: nil})
-			return
-		}
-		if rm.HostActorID == callerID && newHost != "" {
-			rm.HostActorID = newHost
-		}
-		rm.Version++
-		rm.UpdatedAt = time.Now().UTC()
-		snap := rm.snapshotLocked("")
-		rm.mu.Unlock()
-		publishGunnyRoomUpdate(st, snap)
-		apperr.WriteExpressJSON(w, http.StatusOK, gunnyLeaveRoomResponse{OK: true, Room: &snap})
-		return
-	}
-
-	if rm.Status == "finished" {
-		// Finished rooms must never mutate a leaving human into a bot or corrupt post-match snapshots.
-		for i := range rm.Players {
-			if rm.Players[i].ID == callerID {
-				rm.Players[i].Connected = false
-			}
-		}
-		rm.Version++
-		rm.UpdatedAt = time.Now().UTC()
-		snap := rm.snapshotLocked(callerID)
-		rm.mu.Unlock()
-		publishGunnyRoomUpdate(st, snap)
-		apperr.WriteExpressJSON(w, http.StatusOK, gunnyLeaveRoomResponse{OK: true, Room: &snap})
-		return
-	}
-
-	// Active match: convert leaving human into bot takeover so online match continues.
-	remainingHumans := 0
-	for i := range rm.Players {
-		if rm.Players[i].ID == callerID {
-			rm.Players[i].Connected = false
-			rm.Players[i].IsBot = true
-			rm.Players[i].PlayerType = gunny.PlayerTypeBot
-			rm.Players[i].BotDifficulty = gunny.BotMedium
-		}
-		if !rm.Players[i].IsBot {
-			remainingHumans++
-		}
-	}
-	if rm.Game != nil {
-		for i := range rm.Game.Actors {
-			if rm.Game.Actors[i].ID == callerID {
-				rm.Game.Actors[i].IsBot = true
-				rm.Game.Actors[i].PlayerType = gunny.PlayerTypeBot
-				rm.Game.Actors[i].BotDifficulty = gunny.BotMedium
-			}
-		}
-	}
-	if remainingHumans == 0 {
-		rm.mu.Unlock()
-		mgr.deleteRoom(rm)
-		apperr.WriteExpressJSON(w, http.StatusOK, gunnyLeaveRoomResponse{OK: true, Room: nil})
-		return
-	}
-	rm.Version++
-	rm.UpdatedAt = time.Now().UTC()
-	snap := rm.snapshotLocked("")
-	rm.mu.Unlock()
-
-	publishGunnyRoomUpdate(st, snap)
-	apperr.WriteExpressJSON(w, http.StatusOK, gunnyLeaveRoomResponse{OK: true, Room: &snap})
 }
 
 // GET /api/minigames/gunny/leaderboard

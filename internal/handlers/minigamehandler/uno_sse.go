@@ -30,8 +30,22 @@ func streamUnoRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 		viewerActorID = ident.PlayerID.String()
 	}
 
-	serveProjectedSSE(w, r, st, "mg:uno:stream", rm.ID, func() (UnoRoomSnapshotDTO, int64) {
-		snap := rm.SnapshotForViewer(viewerActorID)
-		return snap, snap.Version
+	serveProjectedSSE(w, r, st, "mg:uno:stream", rm.ID, func() (UnoRoomSnapshotDTO, int64, string) {
+		rm.mu.RLock()
+		if rm.closed {
+			reason := rm.closedReason
+			if reason == "" {
+				reason = "deleted"
+			}
+			rm.mu.RUnlock()
+			return UnoRoomSnapshotDTO{}, 0, reason
+		}
+		snap := rm.snapshotLocked(viewerActorID)
+		rm.mu.RUnlock()
+		return snap, snap.Version, ""
+	}, sseLifecycleHooks{
+		notFoundMessage: "Không tìm thấy phòng chơi UNO",
+		onConnect:       func() bool { return rm.onSSEConnect(st, viewerActorID) },
+		onDisconnect:    func() { rm.onSSEDisconnect(st, viewerActorID) },
 	})
 }

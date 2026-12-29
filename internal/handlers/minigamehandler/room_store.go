@@ -23,10 +23,6 @@ import (
 )
 
 const (
-	roomWaitingTTL   = 2 * time.Hour
-	roomPlayingTTL   = 4 * time.Hour
-	roomFinishedTTL  = 30 * time.Minute
-	roomSweepPeriod  = 5 * time.Minute
 	maxActiveRooms   = 500
 	roomCodeAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 )
@@ -58,6 +54,9 @@ type monopolyRoom struct {
 	VerifiedResult *verifier.VerifiedMatchResult
 	Version        int64
 	MatchPersisted bool
+	presence       roomPresence
+	closed         bool
+	closedReason   string
 	CreatedAt      time.Time
 	StartedAt      time.Time
 	TurnStartedAt  time.Time
@@ -66,6 +65,10 @@ type monopolyRoom struct {
 }
 
 func (rm *monopolyRoom) snapshotLocked() RoomSnapshotDTO {
+	return rm.snapshotLockedFor("")
+}
+
+func (rm *monopolyRoom) snapshotLockedFor(callerID string) RoomSnapshotDTO {
 	players := make([]RoomPlayerSummaryDTO, len(rm.Players))
 	copy(players, rm.Players)
 	var gs *MonopolyGameStateDTO
@@ -87,6 +90,7 @@ func (rm *monopolyRoom) snapshotLocked() RoomSnapshotDTO {
 		Code:           rm.Code,
 		Name:           rm.Name,
 		HostPlayerID:   rm.HostPlayerID,
+		IsHost:         callerID != "" && rm.HostPlayerID == callerID,
 		Status:         rm.Status,
 		Mode:           rm.WireMode,
 		RuleMode:       rm.Rules.RuleMode(),
@@ -171,19 +175,26 @@ func (m *RoomManager) listPublicRooms(caller *CallerIdentity) []RoomSnapshotDTO 
 	out := make([]RoomSnapshotDTO, 0, len(rooms))
 	for _, rm := range rooms {
 		rm.mu.Lock()
+		if rm.closed {
+			rm.mu.Unlock()
+			continue
+		}
 		include := false
 		if rm.Status == "waiting" && rm.Mode == monopoly.ModeOnline && !rm.IsPrivate {
 			include = true
 		} else if callerID != "" {
 			for _, p := range rm.Players {
 				if p.ID == callerID {
+					if p.PlayerType == monopoly.PlayerTypeBot || (rm.Status == "finished" && !p.Connected) {
+						break
+					}
 					include = true
 					break
 				}
 			}
 		}
 		if include {
-			out = append(out, rm.snapshotLocked())
+			out = append(out, rm.snapshotLockedFor(callerID))
 		}
 		rm.mu.Unlock()
 	}
@@ -195,20 +206,7 @@ func (m *RoomManager) listPublicRooms(caller *CallerIdentity) []RoomSnapshotDTO 
 }
 
 func (m *RoomManager) sweepExpired(now time.Time) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for id, rm := range m.byID {
-		rm.mu.Lock()
-		age := now.Sub(rm.UpdatedAt)
-		expired := (rm.Status == "waiting" && age > roomWaitingTTL) ||
-			(rm.Status == "playing" && age > roomPlayingTTL) ||
-			(rm.Status == "finished" && age > roomFinishedTTL)
-		rm.mu.Unlock()
-		if expired {
-			delete(m.byID, id)
-			delete(m.byCode, rm.Code)
-		}
-	}
+	m.sweepExpiredWithState(nil, now)
 }
 
 // SpawnRoomSweeper starts a shutdown-aware goroutine that prunes expired in-memory
@@ -217,10 +215,6 @@ func SpawnRoomSweeper(ctx context.Context, st *state.AppState) {
 	if st == nil {
 		return
 	}
-	mgr := managerForState(st)
-	gunnyMgr := gunnyManagerForState(st)
-	unoMgr := unoManagerForState(st)
-	kittensMgr := kittensManagerForState(st)
 	var shutdownCh <-chan struct{}
 	if st.Realtime != nil {
 		shutdownCh = st.Realtime.ShutdownChan()
@@ -235,11 +229,7 @@ func SpawnRoomSweeper(ctx context.Context, st *state.AppState) {
 			case <-shutdownCh:
 				return
 			case now := <-ticker.C:
-				nowUTC := now.UTC()
-				mgr.sweepExpired(nowUTC)
-				gunnyMgr.sweepExpired(nowUTC)
-				unoMgr.sweepExpired(nowUTC)
-				kittensMgr.sweepExpired(nowUTC)
+				sweepAllRooms(st, now.UTC())
 			}
 		}
 	}()
@@ -358,6 +348,7 @@ func startGameLocked(ctx context.Context, st *state.AppState, rm *monopolyRoom) 
 	rm.StartedAt = now
 	rm.TurnStartedAt = now
 	rm.UpdatedAt = now
+	rm.touchAllHumansLocked(now)
 	rm.Version++
 	return nil
 }
@@ -377,6 +368,7 @@ func persistCompletedMatchIfNeeded(ctx context.Context, st *state.AppState, mgr 
 	now := time.Now().UTC()
 	if rm.FinishedAt == nil {
 		rm.FinishedAt = &now
+		rm.touchAllHumansLocked(now)
 	}
 	rm.Status = "finished"
 	rm.UpdatedAt = now

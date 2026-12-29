@@ -30,8 +30,22 @@ func streamKittensRoom(w http.ResponseWriter, r *http.Request, st *state.AppStat
 		viewerActorID = ident.PlayerID.String()
 	}
 
-	serveProjectedSSE(w, r, st, "mg:kittens:stream", rm.ID, func() (KittensRoomSnapshotDTO, int64) {
-		snap := rm.SnapshotForViewer(viewerActorID)
-		return snap, snap.Version
+	serveProjectedSSE(w, r, st, "mg:kittens:stream", rm.ID, func() (KittensRoomSnapshotDTO, int64, string) {
+		rm.mu.RLock()
+		if rm.closed {
+			reason := rm.closedReason
+			if reason == "" {
+				reason = "deleted"
+			}
+			rm.mu.RUnlock()
+			return KittensRoomSnapshotDTO{}, 0, reason
+		}
+		snap := rm.snapshotLocked(viewerActorID)
+		rm.mu.RUnlock()
+		return snap, snap.Version, ""
+	}, sseLifecycleHooks{
+		notFoundMessage: "Không tìm thấy phòng chơi Mèo Nổ",
+		onConnect:       func() bool { return rm.onSSEConnect(st, viewerActorID) },
+		onDisconnect:    func() { rm.onSSEDisconnect(st, viewerActorID) },
 	})
 }

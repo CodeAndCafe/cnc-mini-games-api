@@ -25,6 +25,9 @@ func registerKittensJSONRoutes(mux *http.ServeMux, st *state.AppState) {
 	mux.HandleFunc("GET /api/minigames/kittens/rooms/{id}", func(w http.ResponseWriter, r *http.Request) {
 		getKittensRoom(w, r, st)
 	})
+	mux.HandleFunc("DELETE /api/minigames/kittens/rooms/{id}", func(w http.ResponseWriter, r *http.Request) {
+		deleteKittensRoom(w, r, st)
+	})
 	mux.HandleFunc("POST /api/minigames/kittens/rooms/{id}/join", func(w http.ResponseWriter, r *http.Request) {
 		joinKittensRoom(w, r, st)
 	})
@@ -188,6 +191,9 @@ func createKittensRoom(w http.ResponseWriter, r *http.Request, st *state.AppStat
 	}
 
 	mgr := kittensManagerForState(st)
+	hostID := ident.PlayerID.String()
+	mgr.deleteSoleHostWaitingRooms(st, hostID)
+
 	mgr.mu.Lock()
 	if len(mgr.byID) >= maxActiveRooms {
 		mgr.mu.Unlock()
@@ -200,7 +206,6 @@ func createKittensRoom(w http.ResponseWriter, r *http.Request, st *state.AppStat
 	if roomName == "" {
 		roomName = fmt.Sprintf("Bàn Mèo Nổ %s", code)
 	}
-	hostID := ident.PlayerID.String()
 	now := time.Now().UTC()
 
 	rm := &kittensRoom{
@@ -238,6 +243,7 @@ func createKittensRoom(w http.ResponseWriter, r *http.Request, st *state.AppStat
 		StartedAt: now,
 		UpdatedAt: now,
 	}
+	rm.presence.initPlayer(hostID, now)
 
 	mgr.byID[roomID] = rm
 	mgr.byCode[code] = rm
@@ -259,6 +265,8 @@ func createKittensRoom(w http.ResponseWriter, r *http.Request, st *state.AppStat
 		}
 		appendKittensBotsLocked(rm, targetTotal)
 		if startErr := startKittensGameLocked(r.Context(), st, rm); startErr != nil {
+			rm.closed = true
+			rm.presence.clear()
 			rm.mu.Unlock()
 			mgr.deleteRoom(rm)
 			startErr.WriteResponse(w)
@@ -291,7 +299,23 @@ func getKittensRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) 
 	if ident != nil {
 		viewerID = ident.PlayerID.String()
 	}
-	snap := rm.SnapshotForViewer(viewerID)
+	rm.mu.Lock()
+	if rm.closed {
+		rm.mu.Unlock()
+		apperr.StatusMessage(http.StatusNotFound, "Không tìm thấy phòng chơi Mèo Nổ").WriteResponse(w)
+		return
+	}
+	reconnected := false
+	if viewerID != "" {
+		reconnected = rm.touchSeatedPlayerLocked(viewerID, time.Now().UTC())
+	}
+	snap := rm.snapshotLocked(viewerID)
+	ver := rm.Version
+	rm.mu.Unlock()
+
+	if reconnected {
+		publishKittensRoomUpdate(st, rm.ID, ver, "state_update")
+	}
 	apperr.SetCacheControl(w, apperr.CacheControlPrivateNoStore)
 	apperr.WriteExpressJSON(w, http.StatusOK, kittensRoomEnvelopeResponse{Room: snap})
 }
@@ -322,12 +346,23 @@ func joinKittensRoom(w http.ResponseWriter, r *http.Request, st *state.AppState)
 	}
 
 	callerID := ident.PlayerID.String()
+	now := time.Now().UTC()
 	rm.mu.Lock()
+	if rm.closed {
+		rm.mu.Unlock()
+		apperr.StatusMessage(http.StatusNotFound, "Không tìm thấy phòng chơi Mèo Nổ").WriteResponse(w)
+		return
+	}
 	for i := range rm.Players {
 		if rm.Players[i].ID == callerID {
+			reconnected := rm.touchSeatedPlayerLocked(callerID, now)
 			rm.Players[i].Connected = true
 			snap := rm.snapshotLocked(callerID)
+			ver := rm.Version
 			rm.mu.Unlock()
+			if reconnected {
+				publishKittensRoomUpdate(st, rm.ID, ver, "state_update")
+			}
 			apperr.SetCacheControl(w, apperr.CacheControlPrivateNoStore)
 			apperr.WriteExpressJSON(w, http.StatusOK, kittensRoomEnvelopeResponse{Room: snap})
 			return
@@ -360,8 +395,9 @@ func joinKittensRoom(w http.ResponseWriter, r *http.Request, st *state.AppState)
 		Ready:       true,
 		Connected:   true,
 	})
+	rm.presence.initPlayer(callerID, now)
 	rm.Version++
-	rm.UpdatedAt = time.Now().UTC()
+	rm.UpdatedAt = now
 	snap := rm.snapshotLocked(callerID)
 	ver := rm.Version
 	rm.mu.Unlock()
@@ -406,7 +442,13 @@ func updateKittensRoomConfig(w http.ResponseWriter, r *http.Request, st *state.A
 	}
 
 	callerID := ident.PlayerID.String()
+	now := time.Now().UTC()
 	rm.mu.Lock()
+	if rm.closed {
+		rm.mu.Unlock()
+		apperr.StatusMessage(http.StatusNotFound, "Không tìm thấy phòng chơi Mèo Nổ").WriteResponse(w)
+		return
+	}
 	if rm.Status != "waiting" {
 		rm.mu.Unlock()
 		apperr.StatusMessage(http.StatusConflict, "Không thể đổi cấu hình khi ván đấu đã bắt đầu").WriteResponse(w)
@@ -424,6 +466,7 @@ func updateKittensRoomConfig(w http.ResponseWriter, r *http.Request, st *state.A
 		apperr.StatusMessage(http.StatusForbidden, "Bạn không ở trong phòng chơi Mèo Nổ này").WriteResponse(w)
 		return
 	}
+	rm.touchSeatedPlayerLocked(callerID, now)
 
 	// Any seated player can update own avatar and ready state.
 	if avRaw := strings.ToLower(strings.TrimSpace(body.AvatarID)); avRaw != "" {
@@ -528,6 +571,11 @@ func startKittensRoom(w http.ResponseWriter, r *http.Request, st *state.AppState
 
 	callerID := ident.PlayerID.String()
 	rm.mu.Lock()
+	if rm.closed {
+		rm.mu.Unlock()
+		apperr.StatusMessage(http.StatusNotFound, "Không tìm thấy phòng chơi Mèo Nổ").WriteResponse(w)
+		return
+	}
 	if rm.HostActorID != callerID {
 		rm.mu.Unlock()
 		apperr.StatusMessage(http.StatusForbidden, "Chỉ chủ phòng mới có quyền bắt đầu ván Mèo Nổ").WriteResponse(w)
@@ -587,8 +635,14 @@ func submitKittensAction(w http.ResponseWriter, r *http.Request, st *state.AppSt
 
 	callerID := ident.PlayerID.String()
 	payload := body.toEngineAction()
+	now := time.Now().UTC()
 
 	rm.mu.Lock()
+	if rm.closed {
+		rm.mu.Unlock()
+		apperr.StatusMessage(http.StatusNotFound, "Không tìm thấy phòng chơi Mèo Nổ").WriteResponse(w)
+		return
+	}
 	seatIdx := -1
 	for i := range rm.Players {
 		if rm.Players[i].ID == callerID {
@@ -601,6 +655,7 @@ func submitKittensAction(w http.ResponseWriter, r *http.Request, st *state.AppSt
 		apperr.StatusMessage(http.StatusForbidden, "Bạn không phải người chơi trong phòng Mèo Nổ này").WriteResponse(w)
 		return
 	}
+	rm.touchSeatedPlayerLocked(callerID, now)
 
 	// Lightweight cosmetic emote reaction: never mutates turn state, works in lobby or live match.
 	if payload.Action == kittens.ActionSendEmote {
@@ -653,7 +708,7 @@ func submitKittensAction(w http.ResponseWriter, r *http.Request, st *state.AppSt
 		mapKittensEngineError(err).WriteResponse(w)
 		return
 	}
-	now := time.Now().UTC()
+	now = time.Now().UTC()
 	if rm.Game.TurnNumber != prevTurn || rm.Game.CurrentPlayerIndex != prevIdx {
 		rm.TurnStartedAt = now
 	}
@@ -687,6 +742,11 @@ func stepKittensAI(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 
 	callerID := ident.PlayerID.String()
 	rm.mu.Lock()
+	if rm.closed {
+		rm.mu.Unlock()
+		apperr.StatusMessage(http.StatusNotFound, "Không tìm thấy phòng chơi Mèo Nổ").WriteResponse(w)
+		return
+	}
 	if rm.Game == nil {
 		rm.mu.Unlock()
 		apperr.StatusMessage(http.StatusConflict, "Ván đấu Mèo Nổ chưa bắt đầu").WriteResponse(w)
@@ -705,6 +765,8 @@ func stepKittensAI(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 		return
 	}
 
+	now := time.Now().UTC()
+	reconnected := rm.touchSeatedPlayerLocked(callerID, now)
 	prevTurn := rm.Game.TurnNumber
 	prevIdx := rm.Game.CurrentPlayerIndex
 	acted, err := rm.Game.StepAI()
@@ -714,7 +776,6 @@ func stepKittensAI(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 		return
 	}
 	if acted {
-		now := time.Now().UTC()
 		if rm.Game.TurnNumber != prevTurn || rm.Game.CurrentPlayerIndex != prevIdx {
 			rm.TurnStartedAt = now
 		}
@@ -726,123 +787,9 @@ func stepKittensAI(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 	ver := rm.Version
 	rm.mu.Unlock()
 
-	if acted {
+	if acted || reconnected {
 		publishKittensRoomUpdate(st, rm.ID, ver, "state_changed")
 	}
 	apperr.SetCacheControl(w, apperr.CacheControlPrivateNoStore)
 	apperr.WriteExpressJSON(w, http.StatusOK, kittensStepAIResponse{Room: snap, Acted: acted})
-}
-
-// POST /api/minigames/kittens/rooms/{id}/leave
-func leaveKittensRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) {
-	if !allowLimit(w, r, st, "mg:kittens:room:leave", 60, time.Minute) {
-		return
-	}
-	ident, ok := requireCallerIdentity(w, r, st)
-	if !ok {
-		return
-	}
-	mgr := kittensManagerForState(st)
-	rm := mgr.getRoom(r.PathValue("id"))
-	if rm == nil {
-		apperr.StatusMessage(http.StatusNotFound, "Không tìm thấy phòng chơi Mèo Nổ").WriteResponse(w)
-		return
-	}
-
-	callerID := ident.PlayerID.String()
-	rm.mu.Lock()
-	if rm.Status == "waiting" {
-		nextPlayers := make([]KittensRoomPlayerSummaryDTO, 0, len(rm.Players))
-		for _, p := range rm.Players {
-			if p.ID != callerID {
-				p.SeatIndex = len(nextPlayers)
-				nextPlayers = append(nextPlayers, p)
-			}
-		}
-		rm.Players = nextPlayers
-		remainingHumans := 0
-		newHost := ""
-		for i := range rm.Players {
-			if !rm.Players[i].IsAI {
-				remainingHumans++
-				if newHost == "" {
-					newHost = rm.Players[i].ID
-					rm.Players[i].IsHost = true
-				}
-			}
-		}
-		if remainingHumans == 0 {
-			rm.mu.Unlock()
-			mgr.deleteRoom(rm)
-			apperr.WriteExpressJSON(w, http.StatusOK, kittensLeaveRoomResponse{OK: true, Room: nil})
-			return
-		}
-		if rm.HostActorID == callerID && newHost != "" {
-			rm.HostActorID = newHost
-		}
-		rm.Version++
-		rm.UpdatedAt = time.Now().UTC()
-		snap := rm.snapshotLocked("")
-		ver := rm.Version
-		rm.mu.Unlock()
-
-		publishKittensRoomUpdate(st, rm.ID, ver, "state_changed")
-		apperr.WriteExpressJSON(w, http.StatusOK, kittensLeaveRoomResponse{OK: true, Room: &snap})
-		return
-	}
-
-	if rm.Status == "finished" {
-		// Finished rooms must never mutate a leaving human into an AI bot or corrupt post-match snapshots.
-		for i := range rm.Players {
-			if rm.Players[i].ID == callerID {
-				rm.Players[i].Connected = false
-			}
-		}
-		rm.Version++
-		rm.UpdatedAt = time.Now().UTC()
-		snap := rm.snapshotLocked(callerID)
-		ver := rm.Version
-		rm.mu.Unlock()
-
-		publishKittensRoomUpdate(st, rm.ID, ver, "state_changed")
-		apperr.WriteExpressJSON(w, http.StatusOK, kittensLeaveRoomResponse{OK: true, Room: &snap})
-		return
-	}
-
-	// Active match: convert leaving human into AI bot takeover so online match continues.
-	remainingHumans := 0
-	for i := range rm.Players {
-		if rm.Players[i].ID == callerID {
-			rm.Players[i].Connected = false
-			rm.Players[i].IsAI = true
-			rm.Players[i].PlayerType = kittens.PlayerTypeBot
-			rm.Players[i].AIDifficulty = kittens.AIMedium
-		}
-		if !rm.Players[i].IsAI {
-			remainingHumans++
-		}
-	}
-	if rm.Game != nil {
-		for i := range rm.Game.Players {
-			if rm.Game.Players[i].ID == callerID {
-				rm.Game.Players[i].IsAI = true
-				rm.Game.Players[i].PlayerType = kittens.PlayerTypeBot
-				rm.Game.Players[i].AIDifficulty = kittens.AIMedium
-			}
-		}
-	}
-	if remainingHumans == 0 {
-		rm.mu.Unlock()
-		mgr.deleteRoom(rm)
-		apperr.WriteExpressJSON(w, http.StatusOK, kittensLeaveRoomResponse{OK: true, Room: nil})
-		return
-	}
-	rm.Version++
-	rm.UpdatedAt = time.Now().UTC()
-	snap := rm.snapshotLocked("")
-	ver := rm.Version
-	rm.mu.Unlock()
-
-	publishKittensRoomUpdate(st, rm.ID, ver, "state_changed")
-	apperr.WriteExpressJSON(w, http.StatusOK, kittensLeaveRoomResponse{OK: true, Room: &snap})
 }

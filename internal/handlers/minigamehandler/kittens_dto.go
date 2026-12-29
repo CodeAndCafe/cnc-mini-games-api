@@ -44,6 +44,7 @@ type KittensRoomSnapshotDTO struct {
 	RequestedAI    int                           `json:"requestedAi"`
 	AIDifficulty   kittens.AIDifficulty          `json:"aiDifficulty"`
 	HostActorID    string                        `json:"hostActorId"`
+	IsHost         bool                          `json:"isHost"`
 	MyActorID      *string                       `json:"myActorId,omitempty"`
 	Players        []KittensRoomPlayerSummaryDTO `json:"players"`
 	GameState      *kittens.ProjectedGameState   `json:"gameState"`

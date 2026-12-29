@@ -30,6 +30,18 @@ type projectedSSEEnvelope[S any] struct {
 	Room          S      `json:"room"`
 }
 
+// roomClosedSSEPayload is emitted on event: room_closed right before terminating the SSE stream.
+type roomClosedSSEPayload struct {
+	RoomID string `json:"roomId"`
+	Reason string `json:"reason"`
+}
+
+type sseLifecycleHooks struct {
+	notFoundMessage string
+	onConnect       func() bool
+	onDisconnect    func()
+}
+
 func writeMinigameSSEEvent(w io.Writer, flush func(), eventName, data string) error {
 	if eventName != "" {
 		if _, err := fmt.Fprintf(w, "event: %s\n", eventName); err != nil {
@@ -97,6 +109,21 @@ func publishMinigameWakeup(st *state.AppState, roomID uuid.UUID, version int64, 
 	})
 }
 
+// publishMinigameRoomClosed notifies all active SSE streams for roomID that the room closed.
+func publishMinigameRoomClosed(st *state.AppState, roomID uuid.UUID, reason string) {
+	if st == nil || st.Realtime == nil {
+		return
+	}
+	if reason == "" {
+		reason = "deleted"
+	}
+	st.Realtime.PublishMinigameRoom(realtime.MinigameRoomEvent{
+		RoomID: roomID,
+		Kind:   "room_closed",
+		Reason: reason,
+	})
+}
+
 func writeProjectedSSELoop[S any](
 	ctx context.Context,
 	w io.Writer,
@@ -104,7 +131,7 @@ func writeProjectedSSELoop[S any](
 	roomID string,
 	initial S,
 	initialVersion int64,
-	snapshotFn func() (S, int64),
+	snapshotFn func() (S, int64, string),
 	sub *realtime.Subscription[realtime.MinigameRoomEvent],
 	shutdownCh <-chan struct{},
 	keepAlive time.Duration,
@@ -136,9 +163,25 @@ func writeProjectedSSELoop[S any](
 		tickCh = ticker.C
 	}
 
+	emitRoomClosed := func(reason string) {
+		if reason == "" {
+			reason = "deleted"
+		}
+		payload := `{"roomId":"` + roomID + `","reason":"` + reason + `"}`
+		if encoded, encErr := apperr.MarshalJSONNoEscape(roomClosedSSEPayload{
+			RoomID: roomID,
+			Reason: reason,
+		}); encErr == nil {
+			payload = string(encoded)
+		}
+		_ = writeMinigameSSEEvent(w, flush, "room_closed", payload)
+	}
+
 	drain := func() bool {
 		needEmit := false
 		laggedSeen := false
+		closedSeen := false
+		closedReason := ""
 		emitKind := ""
 		rematchID := ""
 
@@ -153,6 +196,13 @@ func writeProjectedSSELoop[S any](
 			}
 			if !ok {
 				break
+			}
+			if ev.Kind == "room_closed" {
+				closedSeen = true
+				if ev.Reason != "" {
+					closedReason = ev.Reason
+				}
+				continue
 			}
 			if ev.Kind == "rematch" {
 				needEmit = true
@@ -179,13 +229,22 @@ func writeProjectedSSELoop[S any](
 			}
 		}
 
+		if closedSeen {
+			emitRoomClosed(closedReason)
+			return false
+		}
+
 		// When subscriber lagged, emit a single resync frame and refresh lastVersion
 		// without emitting a redundant state_update immediately after resync.
 		if laggedSeen {
+			_, curVer, snapClosedReason := snapshotFn()
+			if snapClosedReason != "" {
+				emitRoomClosed(snapClosedReason)
+				return false
+			}
 			if err := writeMinigameSSEEvent(w, flush, realtime.SSEResyncEvent, realtime.SSEResyncData); err != nil {
 				return false
 			}
-			_, curVer := snapshotFn()
 			if curVer > lastVersion {
 				lastVersion = curVer
 			}
@@ -198,7 +257,11 @@ func writeProjectedSSELoop[S any](
 			return true
 		}
 
-		snap, curVer := snapshotFn()
+		snap, curVer, snapClosedReason := snapshotFn()
+		if snapClosedReason != "" {
+			emitRoomClosed(snapClosedReason)
+			return false
+		}
 		if emitKind != "emote" && emitKind != "rematch" && curVer <= lastVersion {
 			return true
 		}
@@ -262,7 +325,8 @@ func serveProjectedSSE[S any](
 	st *state.AppState,
 	rateLimitKey string,
 	roomUUID uuid.UUID,
-	snapshotFn func() (S, int64),
+	snapshotFn func() (S, int64, string),
+	hooks sseLifecycleHooks,
 ) {
 	if st != nil && !redisclient.EnforceRateLimit(w, r, st.Redis, rateLimitKey, redisclient.ClientIP(r), 60, time.Minute) {
 		return
@@ -272,12 +336,31 @@ func serveProjectedSSE[S any](
 		return
 	}
 
-	// Subscribe BEFORE initial snapshot so zero mutations are missed across handoff.
+	notFoundMsg := hooks.notFoundMessage
+	if notFoundMsg == "" {
+		notFoundMsg = "Không tìm thấy phòng chơi"
+	}
+
+	// Subscribe BEFORE initial snapshot so zero mutations or room_closed events are missed.
 	sub := st.Realtime.SubscribeMinigameRoom(roomUUID)
 	defer sub.Close()
 	shutdownCh := st.Realtime.ShutdownChan()
 
-	initial, initialVer := snapshotFn()
+	if r.Method != http.MethodHead && hooks.onConnect != nil {
+		if !hooks.onConnect() {
+			apperr.StatusMessage(http.StatusNotFound, notFoundMsg).WriteResponse(w)
+			return
+		}
+		if hooks.onDisconnect != nil {
+			defer hooks.onDisconnect()
+		}
+	}
+
+	initial, initialVer, closedReason := snapshotFn()
+	if closedReason != "" {
+		apperr.StatusMessage(http.StatusNotFound, notFoundMsg).WriteResponse(w)
+		return
+	}
 
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream")

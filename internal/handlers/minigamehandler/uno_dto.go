@@ -43,6 +43,7 @@ type UnoRoomSnapshotDTO struct {
 	RequestedAI    int                           `json:"requestedAi"`
 	AIDifficulty   uno.AIDifficulty              `json:"aiDifficulty"`
 	HostActorID    string                        `json:"hostActorId"`
+	IsHost         bool                          `json:"isHost"`
 	MyActorID      *string                       `json:"myActorId,omitempty"`
 	Players        []UnoRoomPlayerSummaryDTO     `json:"players"`
 	GameState      *uno.ProjectedGameState       `json:"gameState"`

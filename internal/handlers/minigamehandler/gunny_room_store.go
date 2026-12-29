@@ -47,6 +47,9 @@ type gunnyRoom struct {
 	VerifiedResult *verifier.VerifiedMatchResult
 	Version        int64
 	MatchPersisted bool
+	presence       roomPresence
+	closed         bool
+	closedReason   string
 	CreatedAt      time.Time
 	StartedAt      time.Time
 	TurnStartedAt  time.Time
@@ -92,6 +95,7 @@ func (rm *gunnyRoom) snapshotLocked(callerID string) GunnyRoomSnapshotDTO {
 		BotDifficulty:  rm.BotDifficulty,
 		IsPrivate:      rm.IsPrivate,
 		HostActorID:    rm.HostActorID,
+		IsHost:         callerID != "" && rm.HostActorID == callerID,
 		MyActorID:      myID,
 		Players:        players,
 		GameState:      gs,
@@ -164,12 +168,19 @@ func (m *GunnyRoomManager) listPublicRooms(caller *CallerIdentity) []GunnyRoomSn
 	out := make([]GunnyRoomSnapshotDTO, 0, len(rooms))
 	for _, rm := range rooms {
 		rm.mu.Lock()
+		if rm.closed {
+			rm.mu.Unlock()
+			continue
+		}
 		include := false
 		if rm.Status == "waiting" && !rm.IsPrivate {
 			include = true
 		} else if callerID != "" {
 			for _, p := range rm.Players {
 				if p.ID == callerID {
+					if p.IsBot || (rm.Status == "finished" && !p.Connected) {
+						break
+					}
 					include = true
 					break
 				}
@@ -188,20 +199,7 @@ func (m *GunnyRoomManager) listPublicRooms(caller *CallerIdentity) []GunnyRoomSn
 }
 
 func (m *GunnyRoomManager) sweepExpired(now time.Time) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for id, rm := range m.byID {
-		rm.mu.Lock()
-		age := now.Sub(rm.UpdatedAt)
-		expired := (rm.Status == "waiting" && age > roomWaitingTTL) ||
-			(rm.Status == "playing" && age > roomPlayingTTL) ||
-			(rm.Status == "finished" && age > roomFinishedTTL)
-		rm.mu.Unlock()
-		if expired {
-			delete(m.byID, id)
-			delete(m.byCode, rm.Code)
-		}
-	}
+	m.sweepExpiredWithState(nil, now)
 }
 
 func balancedGunnyTeam(players []GunnyRoomPlayerSummaryDTO, mode gunny.GameMode) int {
@@ -330,6 +328,7 @@ func startGunnyGameLocked(ctx context.Context, st *state.AppState, rm *gunnyRoom
 	rm.StartedAt = now
 	rm.TurnStartedAt = now
 	rm.UpdatedAt = now
+	rm.touchAllHumansLocked(now)
 	rm.Version++
 	return nil
 }
@@ -351,6 +350,7 @@ func persistCompletedGunnyMatchIfNeeded(ctx context.Context, st *state.AppState,
 	now := time.Now().UTC()
 	if rm.FinishedAt == nil {
 		rm.FinishedAt = &now
+		rm.touchAllHumansLocked(now)
 	}
 	rm.Status = "finished"
 	rm.UpdatedAt = now

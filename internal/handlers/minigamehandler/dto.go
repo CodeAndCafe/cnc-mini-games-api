@@ -200,6 +200,7 @@ type RoomSnapshotDTO struct {
 	Code           string                        `json:"code"`
 	Name           string                        `json:"name"`
 	HostPlayerID   string                        `json:"hostPlayerId"`
+	IsHost         bool                          `json:"isHost"`
 	Status         string                        `json:"status"` // "waiting" | "playing" | "finished"
 	Mode           string                        `json:"mode"`   // "solo_ai" | "online_pvp" | "online_mixed"
 	RuleMode       monopoly.RuleMode             `json:"ruleMode"`
@@ -304,6 +305,11 @@ func buildGameStateDTO(room *monopolyRoom, g *monopoly.GameState) *MonopolyGameS
 	}
 	nowISO := formatTimeISO(room.UpdatedAt)
 
+	connByID := make(map[string]bool, len(room.Players))
+	for _, rp := range room.Players {
+		connByID[rp.ID] = rp.Connected
+	}
+
 	players := make([]PlayerStateDTO, len(g.Players))
 	for i, p := range g.Players {
 		goojf := make([]string, len(p.GOOJFCards))
@@ -323,6 +329,12 @@ func buildGameStateDTO(room *monopolyRoom, g *monopoly.GameState) *MonopolyGameS
 		doublesCnt := 0
 		if i == g.CurrentPlayerIdx {
 			doublesCnt = g.ConsecutiveDoubles
+		}
+		connected := true
+		if p.PlayerType != monopoly.PlayerTypeBot {
+			if c, ok := connByID[p.ID]; ok {
+				connected = c
+			}
 		}
 		players[i] = PlayerStateDTO{
 			ID:                    p.ID,
@@ -344,7 +356,7 @@ func buildGameStateDTO(room *monopolyRoom, g *monopoly.GameState) *MonopolyGameS
 			Bankrupt:              p.Bankrupt,
 			BankruptOrder:         bOrder,
 			BankruptciesInflicted: p.BankruptciesInflicted,
-			Connected:             true,
+			Connected:             connected,
 			Ready:                 true,
 		}
 	}

@@ -40,6 +40,9 @@ func RegisterJSONRoutes(mux *http.ServeMux, st *state.AppState) {
 	mux.HandleFunc("GET /api/minigames/monopoly/rooms/{id}", func(w http.ResponseWriter, r *http.Request) {
 		getRoom(w, r, st)
 	})
+	mux.HandleFunc("DELETE /api/minigames/monopoly/rooms/{id}", func(w http.ResponseWriter, r *http.Request) {
+		deleteMonopolyRoom(w, r, st)
+	})
 	mux.HandleFunc("POST /api/minigames/monopoly/rooms/{id}/join", func(w http.ResponseWriter, r *http.Request) {
 		joinRoom(w, r, st)
 	})
@@ -216,6 +219,9 @@ func createRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 	}
 
 	mgr := managerForState(st)
+	hostID := ident.PlayerID.String()
+	mgr.deleteSoleHostWaitingRooms(st, hostID)
+
 	mgr.mu.Lock()
 	if len(mgr.byID) >= maxActiveRooms {
 		mgr.mu.Unlock()
@@ -229,7 +235,6 @@ func createRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 		roomName = fmt.Sprintf("Bàn Tỷ Phú %s", code)
 	}
 	token := pickUnusedToken(nil, monopoly.TokenID(strings.ToLower(strings.TrimSpace(body.TokenID))))
-	hostID := ident.PlayerID.String()
 	now := time.Now().UTC()
 
 	rm := &monopolyRoom{
@@ -263,6 +268,7 @@ func createRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 		StartedAt: now,
 		UpdatedAt: now,
 	}
+	rm.presence.initPlayer(hostID, now)
 
 	mgr.byID[roomID] = rm
 	mgr.byCode[code] = rm
@@ -272,13 +278,15 @@ func createRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 	if engineMode == monopoly.ModeSoloAI {
 		appendBotsLocked(rm, requestedBots)
 		if startErr := startGameLocked(r.Context(), st, rm); startErr != nil {
+			rm.closed = true
+			rm.presence.clear()
 			rm.mu.Unlock()
 			mgr.deleteRoom(rm)
 			startErr.WriteResponse(w)
 			return
 		}
 	}
-	snap := rm.snapshotLocked()
+	snap := rm.snapshotLockedFor(hostID)
 	rm.mu.Unlock()
 
 	publishRoomUpdate(st, snap)
@@ -288,16 +296,37 @@ func createRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 
 // GET /api/minigames/monopoly/rooms/{id}
 func getRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) {
+	ident, appErr := resolveCallerIdentity(r, st, false)
+	if appErr != nil {
+		appErr.WriteResponse(w)
+		return
+	}
 	mgr := managerForState(st)
 	rm := mgr.getRoom(r.PathValue("id"))
 	if rm == nil {
 		apperr.StatusMessage(http.StatusNotFound, "Không tìm thấy phòng chơi").WriteResponse(w)
 		return
 	}
+	callerID := ""
+	if ident != nil {
+		callerID = ident.PlayerID.String()
+	}
 	rm.mu.Lock()
-	snap := rm.snapshotLocked()
+	if rm.closed {
+		rm.mu.Unlock()
+		apperr.StatusMessage(http.StatusNotFound, "Không tìm thấy phòng chơi").WriteResponse(w)
+		return
+	}
+	reconnected := false
+	if callerID != "" {
+		reconnected = rm.touchSeatedPlayerLocked(callerID, time.Now().UTC())
+	}
+	snap := rm.snapshotLockedFor(callerID)
 	rm.mu.Unlock()
 
+	if reconnected {
+		publishRoomUpdate(st, snap)
+	}
 	apperr.SetCacheControl(w, apperr.CacheControlPrivateNoStore)
 	apperr.WriteExpressJSON(w, http.StatusOK, roomEnvelopeResponse{Room: snap})
 }
@@ -328,13 +357,23 @@ func joinRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 	}
 
 	callerID := ident.PlayerID.String()
+	now := time.Now().UTC()
 	rm.mu.Lock()
+	if rm.closed {
+		rm.mu.Unlock()
+		apperr.StatusMessage(http.StatusNotFound, "Không tìm thấy phòng chơi").WriteResponse(w)
+		return
+	}
 	// Idempotent rejoin if player is already seated.
 	for i := range rm.Players {
 		if rm.Players[i].ID == callerID {
+			reconnected := rm.touchSeatedPlayerLocked(callerID, now)
 			rm.Players[i].Connected = true
-			snap := rm.snapshotLocked()
+			snap := rm.snapshotLockedFor(callerID)
 			rm.mu.Unlock()
+			if reconnected {
+				publishRoomUpdate(st, snap)
+			}
 			apperr.WriteExpressJSON(w, http.StatusOK, roomEnvelopeResponse{Room: snap})
 			return
 		}
@@ -364,9 +403,10 @@ func joinRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 		Ready:       true,
 		Connected:   true,
 	})
+	rm.presence.initPlayer(callerID, now)
 	rm.Version++
-	rm.UpdatedAt = time.Now().UTC()
-	snap := rm.snapshotLocked()
+	rm.UpdatedAt = now
+	snap := rm.snapshotLockedFor(callerID)
 	rm.mu.Unlock()
 
 	publishRoomUpdate(st, snap)
@@ -399,8 +439,14 @@ func startRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 		return
 	}
 
+	callerID := ident.PlayerID.String()
 	rm.mu.Lock()
-	if rm.HostPlayerID != ident.PlayerID.String() {
+	if rm.closed {
+		rm.mu.Unlock()
+		apperr.StatusMessage(http.StatusNotFound, "Không tìm thấy phòng chơi").WriteResponse(w)
+		return
+	}
+	if rm.HostPlayerID != callerID {
 		rm.mu.Unlock()
 		apperr.StatusMessage(http.StatusForbidden, "Chỉ chủ phòng mới có quyền bắt đầu ván đấu").WriteResponse(w)
 		return
@@ -429,7 +475,7 @@ func startRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 		startErr.WriteResponse(w)
 		return
 	}
-	snap := rm.snapshotLocked()
+	snap := rm.snapshotLockedFor(callerID)
 	rm.mu.Unlock()
 
 	publishRoomUpdate(st, snap)
@@ -461,6 +507,11 @@ func submitAction(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 
 	callerID := ident.PlayerID.String()
 	rm.mu.Lock()
+	if rm.closed {
+		rm.mu.Unlock()
+		apperr.StatusMessage(http.StatusNotFound, "Không tìm thấy phòng chơi").WriteResponse(w)
+		return
+	}
 	if rm.Game == nil {
 		rm.mu.Unlock()
 		apperr.StatusMessage(http.StatusConflict, "Ván đấu chưa bắt đầu").WriteResponse(w)
@@ -479,6 +530,8 @@ func submitAction(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 		return
 	}
 
+	now := time.Now().UTC()
+	reconnected := rm.touchSeatedPlayerLocked(callerID, now)
 	payload, isNoOp := body.toEngineAction(rm.Game)
 	if !isNoOp {
 		prevTurn := rm.Game.TurnNumber
@@ -488,7 +541,6 @@ func submitAction(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 			mapEngineError(err).WriteResponse(w)
 			return
 		}
-		now := time.Now().UTC()
 		if rm.Game.TurnNumber != prevTurn || rm.Game.CurrentPlayerIdx != prevIdx {
 			rm.TurnStartedAt = now
 		}
@@ -496,10 +548,10 @@ func submitAction(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 		rm.UpdatedAt = now
 		persistCompletedMatchIfNeeded(r.Context(), st, mgr, rm)
 	}
-	snap := rm.snapshotLocked()
+	snap := rm.snapshotLockedFor(callerID)
 	rm.mu.Unlock()
 
-	if !isNoOp {
+	if !isNoOp || reconnected {
 		publishRoomUpdate(st, snap)
 	}
 	apperr.SetCacheControl(w, apperr.CacheControlPrivateNoStore)
@@ -524,6 +576,11 @@ func stepAI(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 
 	callerID := ident.PlayerID.String()
 	rm.mu.Lock()
+	if rm.closed {
+		rm.mu.Unlock()
+		apperr.StatusMessage(http.StatusNotFound, "Không tìm thấy phòng chơi").WriteResponse(w)
+		return
+	}
 	if rm.Game == nil {
 		rm.mu.Unlock()
 		apperr.StatusMessage(http.StatusConflict, "Ván đấu chưa bắt đầu").WriteResponse(w)
@@ -542,6 +599,8 @@ func stepAI(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 		return
 	}
 
+	now := time.Now().UTC()
+	reconnected := rm.touchSeatedPlayerLocked(callerID, now)
 	prevTurn := rm.Game.TurnNumber
 	prevIdx := rm.Game.CurrentPlayerIdx
 	_, acted, err := rm.Game.StepAI()
@@ -551,7 +610,6 @@ func stepAI(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 		return
 	}
 	if acted {
-		now := time.Now().UTC()
 		if rm.Game.TurnNumber != prevTurn || rm.Game.CurrentPlayerIdx != prevIdx {
 			rm.TurnStartedAt = now
 		}
@@ -559,10 +617,10 @@ func stepAI(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 		rm.UpdatedAt = now
 		persistCompletedMatchIfNeeded(r.Context(), st, mgr, rm)
 	}
-	snap := rm.snapshotLocked()
+	snap := rm.snapshotLockedFor(callerID)
 	rm.mu.Unlock()
 
-	if acted {
+	if acted || reconnected {
 		publishRoomUpdate(st, snap)
 	}
 	apperr.SetCacheControl(w, apperr.CacheControlPrivateNoStore)
@@ -586,7 +644,27 @@ func leaveRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 	}
 
 	callerID := ident.PlayerID.String()
+	now := time.Now().UTC()
 	rm.mu.Lock()
+	if rm.closed {
+		rm.mu.Unlock()
+		apperr.StatusMessage(http.StatusNotFound, "Không tìm thấy phòng chơi").WriteResponse(w)
+		return
+	}
+	seatIdx := -1
+	for i := range rm.Players {
+		if rm.Players[i].ID == callerID {
+			seatIdx = i
+			break
+		}
+	}
+	if seatIdx < 0 {
+		snap := rm.snapshotLockedFor(callerID)
+		rm.mu.Unlock()
+		apperr.WriteExpressJSON(w, http.StatusOK, leaveRoomResponse{OK: true, Room: &snap})
+		return
+	}
+
 	if rm.Status == "waiting" {
 		nextPlayers := make([]RoomPlayerSummaryDTO, 0, len(rm.Players))
 		for _, p := range rm.Players {
@@ -595,29 +673,30 @@ func leaveRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 			}
 		}
 		rm.Players = nextPlayers
+		rm.presence.remove(callerID)
 		remainingHumans := 0
-		newHost := ""
 		for i := range rm.Players {
 			if rm.Players[i].PlayerType != monopoly.PlayerTypeBot {
 				remainingHumans++
-				if newHost == "" {
-					newHost = rm.Players[i].ID
-					rm.Players[i].IsHost = true
-				}
 			}
 		}
 		if remainingHumans == 0 {
+			rm.closed = true
+			rm.closedReason = "empty"
+			rm.presence.clear()
+			roomID := rm.ID
 			rm.mu.Unlock()
 			mgr.deleteRoom(rm)
+			publishMinigameRoomClosed(st, roomID, "empty")
 			apperr.WriteExpressJSON(w, http.StatusOK, leaveRoomResponse{OK: true, Room: nil})
 			return
 		}
-		if rm.HostPlayerID == callerID && newHost != "" {
-			rm.HostPlayerID = newHost
+		if rm.HostPlayerID == callerID {
+			rm.assignHostLocked(rm.pickReplacementHostLocked())
 		}
 		rm.Version++
-		rm.UpdatedAt = time.Now().UTC()
-		snap := rm.snapshotLocked()
+		rm.UpdatedAt = now
+		snap := rm.snapshotLockedFor(callerID)
 		rm.mu.Unlock()
 		publishRoomUpdate(st, snap)
 		apperr.WriteExpressJSON(w, http.StatusOK, leaveRoomResponse{OK: true, Room: &snap})
@@ -626,28 +705,38 @@ func leaveRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 
 	if rm.Status == "finished" {
 		// Finished rooms must never mutate a leaving human into an AI bot or corrupt post-match snapshots.
-		for i := range rm.Players {
-			if rm.Players[i].ID == callerID {
-				rm.Players[i].Connected = false
-			}
+		if !rm.Players[seatIdx].Connected {
+			snap := rm.snapshotLockedFor(callerID)
+			rm.mu.Unlock()
+			apperr.WriteExpressJSON(w, http.StatusOK, leaveRoomResponse{OK: true, Room: &snap})
+			return
 		}
+		rm.Players[seatIdx].Connected = false
+		rm.presence.markLeft(callerID, now)
 		rm.Version++
-		rm.UpdatedAt = time.Now().UTC()
-		snap := rm.snapshotLocked()
+		rm.UpdatedAt = now
+		snap := rm.snapshotLockedFor(callerID)
 		rm.mu.Unlock()
 		publishRoomUpdate(st, snap)
 		apperr.WriteExpressJSON(w, http.StatusOK, leaveRoomResponse{OK: true, Room: &snap})
 		return
 	}
 
+	if rm.Players[seatIdx].PlayerType == monopoly.PlayerTypeBot {
+		snap := rm.snapshotLockedFor(callerID)
+		rm.mu.Unlock()
+		apperr.WriteExpressJSON(w, http.StatusOK, leaveRoomResponse{OK: true, Room: &snap})
+		return
+	}
+
 	// Active match: convert leaving human into AI bot takeover so online match continues.
+	rm.Players[seatIdx].Connected = false
+	rm.Players[seatIdx].IsHost = false
+	rm.Players[seatIdx].PlayerType = monopoly.PlayerTypeBot
+	rm.Players[seatIdx].BotDifficulty = monopoly.BotMedium
+	rm.presence.remove(callerID)
 	remainingHumans := 0
 	for i := range rm.Players {
-		if rm.Players[i].ID == callerID {
-			rm.Players[i].Connected = false
-			rm.Players[i].PlayerType = monopoly.PlayerTypeBot
-			rm.Players[i].BotDifficulty = monopoly.BotMedium
-		}
 		if rm.Players[i].PlayerType != monopoly.PlayerTypeBot {
 			remainingHumans++
 		}
@@ -661,14 +750,22 @@ func leaveRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 		}
 	}
 	if remainingHumans == 0 {
+		rm.closed = true
+		rm.closedReason = "empty"
+		rm.presence.clear()
+		roomID := rm.ID
 		rm.mu.Unlock()
 		mgr.deleteRoom(rm)
+		publishMinigameRoomClosed(st, roomID, "empty")
 		apperr.WriteExpressJSON(w, http.StatusOK, leaveRoomResponse{OK: true, Room: nil})
 		return
 	}
+	if rm.HostPlayerID == callerID {
+		rm.assignHostLocked(rm.pickReplacementHostLocked())
+	}
 	rm.Version++
-	rm.UpdatedAt = time.Now().UTC()
-	snap := rm.snapshotLocked()
+	rm.UpdatedAt = now
+	snap := rm.snapshotLockedFor(callerID)
 	rm.mu.Unlock()
 
 	publishRoomUpdate(st, snap)

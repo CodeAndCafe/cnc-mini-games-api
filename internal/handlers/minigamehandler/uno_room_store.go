@@ -53,6 +53,9 @@ type unoRoom struct {
 	VerifiedResult *verifier.VerifiedMatchResult
 	Version        int64
 	MatchPersisted bool
+	presence       roomPresence
+	closed         bool
+	closedReason   string
 	CreatedAt      time.Time
 	StartedAt      time.Time
 	TurnStartedAt  time.Time
@@ -125,6 +128,7 @@ func (rm *unoRoom) snapshotLocked(viewerActorID string) UnoRoomSnapshotDTO {
 		RequestedAI:    rm.RequestedAI,
 		AIDifficulty:   rm.AIDifficulty,
 		HostActorID:    rm.HostActorID,
+		IsHost:         viewerActorID != "" && rm.HostActorID == viewerActorID,
 		MyActorID:      myID,
 		Players:        players,
 		GameState:      gs,
@@ -199,12 +203,19 @@ func (m *UnoRoomManager) listPublicRooms(caller *CallerIdentity) []UnoRoomSnapsh
 	out := make([]UnoRoomSnapshotDTO, 0, len(rooms))
 	for _, rm := range rooms {
 		rm.mu.RLock()
+		if rm.closed {
+			rm.mu.RUnlock()
+			continue
+		}
 		include := false
 		if rm.Status == "waiting" && !rm.IsPrivate {
 			include = true
 		} else if callerID != "" {
 			for _, p := range rm.Players {
 				if p.ID == callerID {
+					if p.IsAI || (rm.Status == "finished" && !p.Connected) {
+						break
+					}
 					include = true
 					break
 				}
@@ -223,20 +234,7 @@ func (m *UnoRoomManager) listPublicRooms(caller *CallerIdentity) []UnoRoomSnapsh
 }
 
 func (m *UnoRoomManager) sweepExpired(now time.Time) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for id, rm := range m.byID {
-		rm.mu.RLock()
-		age := now.Sub(rm.UpdatedAt)
-		expired := (rm.Status == "waiting" && age > roomWaitingTTL) ||
-			(rm.Status == "playing" && age > roomPlayingTTL) ||
-			(rm.Status == "finished" && age > roomFinishedTTL)
-		rm.mu.RUnlock()
-		if expired {
-			delete(m.byID, id)
-			delete(m.byCode, rm.Code)
-		}
-	}
+	m.sweepExpiredWithState(nil, now)
 }
 
 func pickUnusedUnoAvatar(players []UnoRoomPlayerSummaryDTO, preferred uno.AvatarID) uno.AvatarID {
@@ -360,6 +358,7 @@ func startUnoGameLocked(ctx context.Context, st *state.AppState, rm *unoRoom) *a
 	rm.StartedAt = now
 	rm.TurnStartedAt = now
 	rm.UpdatedAt = now
+	rm.touchAllHumansLocked(now)
 	rm.Version++
 	return nil
 }
@@ -380,6 +379,7 @@ func persistCompletedUnoMatchIfNeeded(ctx context.Context, st *state.AppState, m
 	now := time.Now().UTC()
 	if rm.FinishedAt == nil {
 		rm.FinishedAt = &now
+		rm.touchAllHumansLocked(now)
 	}
 	rm.Status = "finished"
 	rm.UpdatedAt = now

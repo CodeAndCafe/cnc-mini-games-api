@@ -156,6 +156,7 @@ type GunnyRoomSnapshotDTO struct {
 	BotDifficulty  gunny.BotDifficulty           `json:"botDifficulty"`
 	IsPrivate      bool                          `json:"isPrivate"`
 	HostActorID    string                        `json:"hostActorId"`
+	IsHost         bool                          `json:"isHost"`
 	MyActorID      *string                       `json:"myActorId,omitempty"`
 	Players        []GunnyRoomPlayerSummaryDTO   `json:"players"`
 	GameState      *GunnyGameStateDTO            `json:"gameState"`
@@ -179,6 +180,11 @@ func buildGunnyGameStateDTO(rm *gunnyRoom, g *gunny.GameState, viewerActorID str
 				break
 			}
 		}
+	}
+
+	connByID := make(map[string]bool, len(rm.Players))
+	for _, rp := range rm.Players {
+		connByID[rp.ID] = rp.Connected
 	}
 
 	actors := make([]GunnyActorStateDTO, len(g.Actors))
@@ -285,6 +291,13 @@ func buildGunnyGameStateDTO(rm *gunnyRoom, g *gunny.GameState, viewerActorID str
 			}
 		}
 
+		connected := true
+		if !a.IsBot && a.Kind == gunny.ActorKindPlayer {
+			if c, ok := connByID[a.ID]; ok {
+				connected = c
+			}
+		}
+
 		actors[i] = GunnyActorStateDTO{
 			ID:            a.ID,
 			PlayerType:    pType,
@@ -340,7 +353,7 @@ func buildGunnyGameStateDTO(rm *gunnyRoom, g *gunny.GameState, viewerActorID str
 			BossRageDamageTaken: bossRageDmg,
 			BossSweepSide:       bossSweep,
 			BossWeakPointRect:   gunny.GetMathiasWeakPointRect(a),
-			Connected:           true,
+			Connected:           connected,
 			Ready:               true,
 		}
 	}
