@@ -1,0 +1,37 @@
+# =============================================================================
+# CNC Mini-Games API - Pre-built GHCR Container Pull Compose (Coolify / Production)
+# Production API: https://api.mini-games.codeandcafe.com
+# Production Web: https://mini-games.codeandcafe.com
+# All configuration is supplied strictly via Environment Variables (zero hidden defaults).
+# =============================================================================
+
+services:
+  api:
+    image: "${CNC_MINI_GAMES_API_IMAGE:-ghcr.io/codeandcafe/cnc-mini-games-api:main}"
+    pull_policy: always
+    restart: unless-stopped
+    environment:
+      NODE_ENV: "${NODE_ENV:?NODE_ENV is required}"
+      GOMEMLIMIT: "${GOMEMLIMIT:-512MiB}"
+      RUST_LOG: "${RUST_LOG:-info}"
+      PORT: "${PORT:?PORT is required}"
+      HOST_NAME: "${HOST_NAME:?HOST_NAME is required}"
+      DATABASE_URL: "${DATABASE_URL:?DATABASE_URL is required}"
+      REDIS_URL: "${REDIS_URL:-}"
+      ACCESS_TOKEN_SECRET: "${ACCESS_TOKEN_SECRET:?ACCESS_TOKEN_SECRET is required}"
+      SESSION_SECRET: "${SESSION_SECRET:?SESSION_SECRET is required}"
+      CORS_ORIGIN: "${CORS_ORIGIN:?CORS_ORIGIN is required}"
+      APP_URL: "${APP_URL:?APP_URL is required}"
+      BACKEND_URL: "${BACKEND_URL:?BACKEND_URL is required}"
+      RAUTHY_ISSUER: "${RAUTHY_ISSUER:-}"
+      RAUTHY_CLIENT_ID: "${RAUTHY_CLIENT_ID:-}"
+      RAUTHY_CLIENT_SECRET: "${RAUTHY_CLIENT_SECRET:-}"
+      RAUTHY_CALLBACK_URL: "${RAUTHY_CALLBACK_URL:-}"
+    expose:
+      - "${PORT:?PORT is required}"
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/server", "--healthcheck"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s

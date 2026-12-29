@@ -1,0 +1,28 @@
+# Logs
+logs/
+*.log
+
+# Environment files
+.env
+.env.*
+!.env.example
+
+# Secrets & certificates
+*.key
+*.pem
+*.crt
+*.pfx
+*.p12
+
+# MacOS & Windows
+.DS_Store
+Thumbs.db
+
+# Go build & coverage outputs
+bin/
+dist/
+build/
+coverage/
+*.out
+*.exe
+*.test

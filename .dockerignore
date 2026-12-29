@@ -1,0 +1,37 @@
+# Git, CI & IDE metadata
+.git
+.github
+.gitignore
+.vscode
+.idea
+*.swp
+*.swo
+
+# Strictly exclude all env files, secrets, keys, and local state
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.crt
+*.pfx
+*.p12
+
+# OS & Logs
+.DS_Store
+Thumbs.db
+logs
+*.log
+
+# Docs, tests & compose files
+README.md
+coverage
+dist
+build
+docker-compose*.yml
+
+# Local Go build artifacts
+bin
+*.exe
+*.out
+*.test

@@ -1,0 +1,302 @@
+package verifier
+
+import (
+	"testing"
+	"time"
+
+	"github.com/CodeAndCafe/cnc-mini-games-api/internal/minigame/gunny"
+	"github.com/CodeAndCafe/cnc-mini-games-api/internal/minigame/kittens"
+	"github.com/CodeAndCafe/cnc-mini-games-api/internal/minigame/monopoly"
+	"github.com/CodeAndCafe/cnc-mini-games-api/internal/minigame/uno"
+)
+
+func fixedNow() time.Time {
+	return time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+}
+
+func assertDigestDeterministic(t *testing.T, res VerifiedMatchResult) {
+	t.Helper()
+	if len(res.Digest) != 64 {
+		t.Fatalf("expected 64-char sha256 hex digest, got %q", res.Digest)
+	}
+	recomputed := ComputeCanonicalDigest(res)
+	if recomputed != res.Digest {
+		t.Fatalf("digest mismatch: got %q want %q", res.Digest, recomputed)
+	}
+	tampered := res
+	tampered.Turns++
+	if ComputeCanonicalDigest(tampered) == res.Digest {
+		t.Fatal("mutated result must produce a different canonical digest")
+	}
+}
+
+func buildFinishedMonopolyGame(t *testing.T, ruleMode monopoly.RuleMode) *monopoly.GameState {
+	t.Helper()
+	rules := monopoly.GameRulesConfig{}
+	if ruleMode == monopoly.RuleHouse {
+		rules.FreeParkingPot = true
+	}
+	g, err := monopoly.NewGame("match-mono-1", monopoly.ModeSoloAI, rules, monopoly.BotMedium, []monopoly.PlayerConfig{
+		{ID: "p1", PlayerType: monopoly.PlayerTypeUser, DisplayName: "TyPhu1", TokenID: monopoly.TokenDragon, CurrentELO: 1200},
+		{ID: "bot1", PlayerType: monopoly.PlayerTypeBot, DisplayName: "Bot1", TokenID: monopoly.TokenLotus, BotDifficulty: monopoly.BotMedium},
+	}, 42, nil)
+	if err != nil {
+		t.Fatalf("NewGame monopoly: %v", err)
+	}
+	g.TurnNumber = 24
+	g.Players[0].Cash = 18000
+	g.Players[1].Cash = 0
+	g.Players[1].Bankrupt = true
+	g.Players[1].EliminationOrder = 1
+	g.Properties[1].OwnerID = "p1"
+	g.Properties[1].Houses = 2
+	g.BankHouses = 30
+	g.Phase = monopoly.PhaseGameOver
+	g.WinnerID = "p1"
+	g.EndReason = "last_survivor"
+	g.FinalStandings = monopoly.ComputeFinalStandings(g)
+	return g
+}
+
+func TestVerifyMonopolyValidAndTampered(t *testing.T) {
+	// Valid Official Win
+	g := buildFinishedMonopolyGame(t, monopoly.RuleOfficial)
+	res := VerifyMonopoly(g, "solo_ai", 180, fixedNow())
+	if !res.IntegrityPassed || !res.RankedEligible || res.Outcome != OutcomeWin || res.WinnerID != "p1" || res.RuleMode != "official" {
+		t.Fatalf("expected valid official monopoly result, got %+v", res)
+	}
+	assertDigestDeterministic(t, res)
+
+	// Valid Solo Loss (Bot wins)
+	gLoss := buildFinishedMonopolyGame(t, monopoly.RuleHouse)
+	gLoss.Players[0].Cash = 0
+	gLoss.Players[0].Bankrupt = true
+	gLoss.Players[0].EliminationOrder = 1
+	gLoss.Players[1].Cash = 22000
+	gLoss.Players[1].Bankrupt = false
+	gLoss.Players[1].EliminationOrder = 0
+	gLoss.Properties[1].OwnerID = "bot1"
+	gLoss.WinnerID = "bot1"
+	gLoss.FinalStandings = monopoly.ComputeFinalStandings(gLoss)
+	resLoss := VerifyMonopoly(gLoss, "solo_ai", 120, fixedNow())
+	if !resLoss.IntegrityPassed || resLoss.Outcome != OutcomeLoss || resLoss.WinnerID != "bot1" || resLoss.RuleMode != "house" {
+		t.Fatalf("expected valid monopoly loss result, got %+v", resLoss)
+	}
+
+	// Tampered: negative cash + exceeded bank houses + wrong net worth + invalid tile + mismatched winner
+	gBad := buildFinishedMonopolyGame(t, monopoly.RuleOfficial)
+	gBad.Players[0].Cash = -500
+	gBad.Players[0].Position = 44
+	gBad.BankHouses = 35
+	gBad.WinnerID = "bot1"
+	gBad.FinalStandings[0].NetWorth += 9999
+	resBad := VerifyMonopoly(gBad, "solo_ai", 180, fixedNow())
+	if resBad.IntegrityPassed || resBad.RankedEligible || len(resBad.Violations) < 4 {
+		t.Fatalf("expected tampered monopoly to fail multiple checks, got passed=%v violations=%v", resBad.IntegrityPassed, resBad.Violations)
+	}
+	assertDigestDeterministic(t, resBad)
+}
+
+func buildFinishedGunnyGame(t *testing.T, mode gunny.GameMode) *gunny.GameState {
+	t.Helper()
+	players := []gunny.PlayerConfig{
+		{ID: "p1", PlayerType: gunny.PlayerTypeUser, DisplayName: "Hero1", Team: 1, WeaponID: gunny.WeaponLuudan, AvatarID: gunny.AvatarKnight, CurrentELO: 1200},
+	}
+	if mode != gunny.ModeBossRaid {
+		players = append(players, gunny.PlayerConfig{
+			ID: "p2", PlayerType: gunny.PlayerTypeBot, DisplayName: "Bot2", Team: 2, IsBot: true, BotDifficulty: gunny.BotMedium, WeaponID: gunny.WeaponSamset, AvatarID: gunny.AvatarRanger,
+		})
+	}
+	g, err := gunny.NewGame(gunny.NewGameConfig{
+		GameID:        "match-gunny-1",
+		RoomCode:      "GUN001",
+		Mode:          mode,
+		MapID:         gunny.MapBridge,
+		BossID:        gunny.BossAntQueen,
+		BotDifficulty: gunny.BotMedium,
+		Seed:          99,
+		Players:       players,
+	})
+	if err != nil {
+		t.Fatalf("NewGame gunny: %v", err)
+	}
+	g.TurnNumber = 10
+	return g
+}
+
+func TestVerifyGunnyValidWinLossDrawAndTampered(t *testing.T) {
+	// 1. Valid PvP Win
+	gWin := buildFinishedGunnyGame(t, gunny.ModeSoloPvP)
+	gWin.Actors[1].HP = 0
+	gWin.Actors[1].Alive = false
+	gWin.Actors[1].KOReason = "damage"
+	gWin.Phase = gunny.PhaseGameOver
+	gWin.WinnerTeam = 1
+	gWin.EndReason = "team_eliminated"
+	gWin.FinalStandings = gunny.ComputeFinalStandings(gWin)
+	gWin.WinnerID = gWin.FinalStandings[0].PlayerID
+	resWin := VerifyGunny(gWin, 95, fixedNow())
+	if !resWin.IntegrityPassed || resWin.Outcome != OutcomeWin || resWin.IsDraw || resWin.WinnerTeam == nil || *resWin.WinnerTeam != 1 {
+		t.Fatalf("expected valid gunny win, got %+v", resWin)
+	}
+	assertDigestDeterministic(t, resWin)
+
+	// 2. Valid Mutual-KO Draw (winnerTeam == nil, isDraw == true, outcome == "draw")
+	gDraw := buildFinishedGunnyGame(t, gunny.ModeOnlinePvP)
+	gDraw.Actors[0].HP = 0
+	gDraw.Actors[0].Alive = false
+	gDraw.Actors[0].KOReason = "damage"
+	gDraw.Actors[1].HP = 0
+	gDraw.Actors[1].Alive = false
+	gDraw.Actors[1].KOReason = "abyss"
+	gDraw.Actors[1].Y = gunny.AbyssY
+	gDraw.Phase = gunny.PhaseGameOver
+	gDraw.WinnerTeam = 0
+	gDraw.EndReason = "double_ko"
+	gDraw.WinnerID = ""
+	gDraw.FinalStandings = gunny.ComputeFinalStandings(gDraw)
+	resDraw := VerifyGunny(gDraw, 110, fixedNow())
+	if !resDraw.IntegrityPassed || !resDraw.IsDraw || resDraw.Outcome != OutcomeDraw || resDraw.WinnerTeam != nil || resDraw.WinnerID != "" {
+		t.Fatalf("expected valid gunny draw, got %+v", resDraw)
+	}
+	for _, st := range resDraw.Standings {
+		if st.Outcome != OutcomeDraw {
+			t.Fatalf("expected all draw standings to have outcome=draw, got %+v", st)
+		}
+	}
+	assertDigestDeterministic(t, resDraw)
+
+	// 3. Valid Boss Raid Loss (Raid Wiped)
+	gBossLoss := buildFinishedGunnyGame(t, gunny.ModeBossRaid)
+	gBossLoss.Actors[0].HP = 0
+	gBossLoss.Actors[0].Alive = false
+	gBossLoss.Actors[0].KOReason = "damage"
+	gBossLoss.Phase = gunny.PhaseGameOver
+	gBossLoss.WinnerTeam = 2
+	gBossLoss.EndReason = "raid_wiped"
+	gBossLoss.WinnerID = ""
+	gBossLoss.FinalStandings = gunny.ComputeFinalStandings(gBossLoss)
+	resBossLoss := VerifyGunny(gBossLoss, 140, fixedNow())
+	if !resBossLoss.IntegrityPassed || resBossLoss.Outcome != OutcomeLoss || resBossLoss.WinnerTeam == nil || *resBossLoss.WinnerTeam != 2 {
+		t.Fatalf("expected valid gunny boss loss, got %+v", resBossLoss)
+	}
+
+	// 4. Tampered: HP exceeds MaxHP, alive actor with 0 HP, abyss KO above AbyssY, fake double_ko claiming team 1
+	gBad := buildFinishedGunnyGame(t, gunny.ModeSoloPvP)
+	gBad.Actors[0].HP = gBad.Actors[0].MaxHP + 500
+	gBad.Actors[1].HP = 0
+	gBad.Actors[1].Alive = false
+	gBad.Actors[1].KOReason = "abyss"
+	gBad.Actors[1].Y = 300 // invalid abyss Y!
+	gBad.Phase = gunny.PhaseGameOver
+	gBad.WinnerTeam = 1
+	gBad.EndReason = "double_ko"
+	gBad.FinalStandings = gunny.ComputeFinalStandings(gBad)
+	gBad.WinnerID = "p1"
+	resBad := VerifyGunny(gBad, 90, fixedNow())
+	if resBad.IntegrityPassed || resBad.RankedEligible || len(resBad.Violations) < 3 {
+		t.Fatalf("expected tampered gunny state to fail, got passed=%v violations=%v", resBad.IntegrityPassed, resBad.Violations)
+	}
+}
+
+func buildFinishedUnoGame(t *testing.T, mode uno.Mode) *uno.GameState {
+	t.Helper()
+	g, err := uno.NewGame(uno.NewGameConfig{
+		MatchID:  "match-uno-1",
+		RoomCode: "UNO001",
+		Rules:    uno.DefaultRulesForMode(mode),
+		Seed:     123,
+		Players: []uno.PlayerConfig{
+			{ID: "p1", PlayerType: uno.PlayerTypeUser, DisplayName: "Uno1", AvatarID: uno.AvatarFox, CurrentELO: 1200},
+			{ID: "bot1", PlayerType: uno.PlayerTypeBot, DisplayName: "Bot1", AvatarID: uno.AvatarShiba, IsAI: true, AIDifficulty: uno.AIMedium},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewGame uno: %v", err)
+	}
+	// Move p1's hand to discard pile cleanly so conservation holds and p1 wins.
+	g.DiscardPile = append(g.DiscardPile, g.Players[0].Hand...)
+	g.Players[0].Hand = nil
+	pts := uno.HandPoints(g.Players[1].Hand)
+	g.Players[0].RoundPoints = pts
+	g.Players[0].Score = pts
+	g.RoundWinnerID = "p1"
+	g.MatchWinnerID = "p1"
+	g.RoundEndReason = "empty_hand"
+	g.TurnNumber = 18
+	g.Phase = uno.PhaseMatchOver
+	g.FinalStandings = uno.ComputeFinalStandings(g)
+	return g
+}
+
+func TestVerifyUnoValidAndTampered(t *testing.T) {
+	// Classic 108 & No Mercy 168 valid wins
+	for _, mode := range []uno.Mode{uno.ModeClassic, uno.ModeNoMercy} {
+		g := buildFinishedUnoGame(t, mode)
+		res := VerifyUno(g, 85, fixedNow())
+		if !res.IntegrityPassed || !res.RankedEligible || res.Outcome != OutcomeWin || res.WinnerID != "p1" {
+			t.Fatalf("mode %s expected valid uno result, got %+v", mode, res)
+		}
+		assertDigestDeterministic(t, res)
+	}
+
+	// Tampered: drop a card (breaks 108 conservation), inflate RoundPoints, mismatch MatchWinnerID
+	gBad := buildFinishedUnoGame(t, uno.ModeClassic)
+	gBad.DrawPile = gBad.DrawPile[1:]
+	gBad.Players[0].RoundPoints += 500
+	gBad.MatchWinnerID = "bot1"
+	resBad := VerifyUno(gBad, 85, fixedNow())
+	if resBad.IntegrityPassed || resBad.RankedEligible || len(resBad.Violations) < 3 {
+		t.Fatalf("expected tampered uno to fail >=3 checks, got passed=%v violations=%v", resBad.IntegrityPassed, resBad.Violations)
+	}
+}
+
+func buildFinishedKittensGame(t *testing.T, mode kittens.Mode) *kittens.GameState {
+	t.Helper()
+	g, err := kittens.NewGame(kittens.NewGameConfig{
+		MatchID:  "match-kit-1",
+		RoomCode: "KIT001",
+		Mode:     mode,
+		Seed:     777,
+		Players: []kittens.PlayerConfig{
+			{ID: "p1", PlayerType: kittens.PlayerTypeUser, DisplayName: "CatHero", AvatarID: kittens.AvatarBomber, CurrentELO: 1200},
+			{ID: "bot1", PlayerType: kittens.PlayerTypeBot, DisplayName: "CatBot", AvatarID: kittens.AvatarNinja, IsAI: true, AIDifficulty: kittens.AIMedium},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewGame kittens: %v", err)
+	}
+	// Eliminate bot1 conserving all cards into DiscardPile.
+	g.DiscardPile = append(g.DiscardPile, g.Players[1].Hand...)
+	g.Players[1].Hand = nil
+	g.Players[1].Alive = false
+	g.Players[1].Eliminated = true
+	g.Players[1].EliminatedOrder = 1
+	g.Players[1].EliminatedBy = "exploding_kitten"
+	g.WinnerID = "p1"
+	g.TurnNumber = 14
+	g.Phase = kittens.PhaseMatchOver
+	g.FinalStandings = kittens.ComputeFinalStandings(g)
+	return g
+}
+
+func TestVerifyKittensValidAndTampered(t *testing.T) {
+	for _, mode := range []kittens.Mode{kittens.ModeClassic, kittens.ModeImploding, kittens.ModeChaos} {
+		g := buildFinishedKittensGame(t, mode)
+		res := VerifyKittens(g, 130, fixedNow())
+		if !res.IntegrityPassed || !res.RankedEligible || res.Outcome != OutcomeWin || res.WinnerID != "p1" {
+			t.Fatalf("mode %s expected valid kittens result, got %+v", mode, res)
+		}
+		assertDigestDeterministic(t, res)
+	}
+
+	// Tampered: duplicate card ID, card count broken, 2 living survivors!
+	gBad := buildFinishedKittensGame(t, kittens.ModeClassic)
+	gBad.DrawPile = append(gBad.DrawPile, gBad.Players[0].Hand[0]) // duplicate + count+1
+	gBad.Players[1].Alive = true
+	gBad.Players[1].Eliminated = false
+	resBad := VerifyKittens(gBad, 130, fixedNow())
+	if resBad.IntegrityPassed || resBad.RankedEligible || len(resBad.Violations) < 3 {
+		t.Fatalf("expected tampered kittens to fail >=3 checks, got passed=%v violations=%v", resBad.IntegrityPassed, resBad.Violations)
+	}
+}

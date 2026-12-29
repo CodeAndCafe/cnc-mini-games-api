@@ -1,0 +1,91 @@
+# =============================================================================
+# CNC Mini-Games API - Local Development Stack (Pure Go API)
+# Includes: PostgreSQL 18 + Valkey 9 + Go Mini-Games API
+# Usage:
+#   docker compose -f docker-compose.local.yml up -d --build
+#   docker compose -f docker-compose.local.yml down
+# =============================================================================
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    container_name: cnc-mini-games-postgres
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:54330:5432"
+    environment:
+      POSTGRES_USER: cnc_mini_games
+      POSTGRES_PASSWORD: cnc_mini_games_pw
+      POSTGRES_DB: cnc_mini_games
+    volumes:
+      - cnc_mini_games_pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cnc_mini_games -d cnc_mini_games"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  valkey:
+    image: valkey/valkey:9-alpine
+    container_name: cnc-mini-games-valkey
+    restart: unless-stopped
+    command:
+      - valkey-server
+      - --requirepass
+      - cnc_mini_games_valkey_pw
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+      - --maxmemory
+      - 128mb
+      - --maxmemory-policy
+      - volatile-lru
+    ports:
+      - "127.0.0.1:6390:6379"
+    healthcheck:
+      test: ["CMD-SHELL", "valkey-cli --no-auth-warning -a cnc_mini_games_valkey_pw ping | grep -q PONG"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        CNC_RELEASE_TAG: local
+    container_name: cnc-mini-games-api
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${PORT:-3001}:3001"
+    environment:
+      NODE_ENV: "development"
+      GOMEMLIMIT: "${GOMEMLIMIT:-512MiB}"
+      PORT: "3001"
+      HOST_NAME: "0.0.0.0"
+      DATABASE_URL: "postgres://cnc_mini_games:cnc_mini_games_pw@postgres:5432/cnc_mini_games"
+      REDIS_URL: "${REDIS_URL:-redis://default:cnc_mini_games_valkey_pw@valkey:6379/0}"
+      ACCESS_TOKEN_SECRET: "${ACCESS_TOKEN_SECRET:-cnc-mini-games-local-access-token-secret-change-me}"
+      SESSION_SECRET: "${SESSION_SECRET:-cnc-mini-games-local-session-secret-change-me}"
+      CORS_ORIGIN: "${CORS_ORIGIN:-http://localhost:3000,http://127.0.0.1:3000,http://localhost:3001,http://localhost:5173}"
+      APP_URL: "${APP_URL:-http://localhost:3000}"
+      BACKEND_URL: "${BACKEND_URL:-http://localhost:3001}"
+      RAUTHY_ISSUER: "${RAUTHY_ISSUER:-}"
+      RAUTHY_CLIENT_ID: "${RAUTHY_CLIENT_ID:-}"
+      RAUTHY_CLIENT_SECRET: "${RAUTHY_CLIENT_SECRET:-}"
+      RAUTHY_CALLBACK_URL: "${RAUTHY_CALLBACK_URL:-}"
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/server", "--healthcheck"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+
+volumes:
+  cnc_mini_games_pgdata:
