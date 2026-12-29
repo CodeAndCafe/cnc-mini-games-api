@@ -51,6 +51,22 @@ func trimJSWhitespace(s string) string {
 	return strings.TrimFunc(s, utilrs.IsJSWhitespace)
 }
 
+// NormalizeRauthyIssuer trims whitespace/slashes and appends Rauthy's standard /auth/v1
+// issuer path when only a bare origin (e.g. https://sso.codeandcafe.com/) is provided.
+func NormalizeRauthyIssuer(raw string) string {
+	trimmed := strings.TrimRight(trimJSWhitespace(raw), "/")
+	if trimmed == "" {
+		return ""
+	}
+	parsed, err := url.Parse(trimmed)
+	if err == nil && (parsed.Scheme == "http" || parsed.Scheme == "https") && parsed.Hostname() != "" {
+		if parsed.Path == "" || parsed.Path == "/" {
+			return trimmed + "/auth/v1"
+		}
+	}
+	return trimmed
+}
+
 // NormalizeHTTPURL validates and normalizes an http:// or https:// URL with a host,
 // stripping surrounding JS whitespace and trailing slashes.
 func NormalizeHTTPURL(raw string) (string, bool) {
@@ -260,7 +276,7 @@ func FromEnvWithLookup(lookup LookupFunc) *AppConfig {
 	rawIssuerIn, hasIssuer := lookup("RAUTHY_ISSUER")
 	clientID, hasClientID := lookup("RAUTHY_CLIENT_ID")
 	if hasIssuer && hasClientID {
-		issuerTrimmed := strings.TrimRight(trimJSWhitespace(rawIssuerIn), "/")
+		issuerTrimmed := NormalizeRauthyIssuer(rawIssuerIn)
 		clientSecret, _ := lookup("RAUTHY_CLIENT_SECRET")
 		var callbackURL *string
 		if cb, ok := lookup("RAUTHY_CALLBACK_URL"); ok {

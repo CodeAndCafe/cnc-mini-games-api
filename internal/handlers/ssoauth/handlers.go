@@ -48,6 +48,12 @@ func RegisterRoutes(mux *http.ServeMux, st *state.AppState) {
 	mux.HandleFunc("POST /api/auth/logout", func(w http.ResponseWriter, r *http.Request) {
 		logout(w, r, st)
 	})
+	mux.HandleFunc("POST /api/users/login", func(w http.ResponseWriter, r *http.Request) {
+		login(w, r, st)
+	})
+	mux.HandleFunc("POST /api/auth/login", func(w http.ResponseWriter, r *http.Request) {
+		login(w, r, st)
+	})
 	mux.HandleFunc("GET /api/users/profile", func(w http.ResponseWriter, r *http.Request) {
 		profile(w, r, st)
 	})
@@ -529,6 +535,173 @@ func ssoCallback(w http.ResponseWriter, r *http.Request) {
 		Token:   token,
 		UserID:  userID,
 		Success: true,
+	})
+}
+
+type loginRequest struct {
+	Username   string `json:"username"`
+	Email      string `json:"email"`
+	Identifier string `json:"identifier"`
+	Password   string `json:"password"`
+}
+
+type loginResponse struct {
+	Token          string    `json:"token"`
+	UserID         uuid.UUID `json:"userId"`
+	Username       string    `json:"username"`
+	FullName       string    `json:"fullName,omitempty"`
+	AvatarImageURL string    `json:"avatarImageUrl,omitempty"`
+}
+
+type verificationRequiredErrorResponse struct {
+	Status               int    `json:"status"`
+	Code                 string `json:"code"`
+	RequiresVerification bool   `json:"requiresVerification"`
+	Email                string `json:"email"`
+	Message              string `json:"message"`
+}
+
+const codeEmailNotVerified = "EMAIL_NOT_VERIFIED"
+
+func maskEmail(email string) string {
+	trimmed := strings.TrimSpace(email)
+	local, domain, ok := strings.Cut(trimmed, "@")
+	if !ok || local == "" || domain == "" {
+		return ""
+	}
+	runes := []rune(local)
+	if len(runes) <= 2 {
+		return string(runes[:1]) + "***@" + domain
+	}
+	return string(runes[:2]) + "***@" + domain
+}
+
+// POST /api/users/login (and POST /api/auth/login) authenticates an existing cnc-blog user
+// (username OR email + bcrypt password) against the shared users table and issues the same 30-day HS256 JWT.
+func login(w http.ResponseWriter, r *http.Request, st *state.AppState) {
+	if st != nil && !redisclient.EnforceRateLimit(w, r, st.Redis, "login:ip", redisclient.ClientIP(r), 30, 5*time.Minute) {
+		return
+	}
+	body, appErr := apperr.DecodeAppJSON[loginRequest](r)
+	if appErr != nil {
+		appErr.WriteResponse(w)
+		return
+	}
+
+	identifier := strings.TrimSpace(body.Username)
+	if identifier == "" {
+		identifier = strings.TrimSpace(body.Identifier)
+	}
+	if identifier == "" {
+		identifier = strings.TrimSpace(body.Email)
+	}
+	if identifier == "" || body.Password == "" {
+		apperr.StatusMessage(http.StatusBadRequest, "All fields are mandatory!").WriteResponse(w)
+		return
+	}
+
+	normIdent := strings.ToLower(identifier)
+	if st != nil && !redisclient.EnforceRateLimit(w, r, st.Redis, "login:acct", normIdent, 15, 5*time.Minute) {
+		return
+	}
+
+	if st == nil || st.DB == nil {
+		apperr.StatusMessage(http.StatusServiceUnavailable, "Account login is unavailable on this server").WriteResponse(w)
+		return
+	}
+
+	var (
+		uid           uuid.UUID
+		username      string
+		email         string
+		passwordHash  *string
+		fullName      string
+		avatarURLPtr  *string
+		emailVerified bool
+	)
+	err := st.DB.QueryRow(
+		r.Context(),
+		"SELECT id, username, email, password, COALESCE(full_name, ''), avatar_image_url, email_verified "+
+			"FROM users "+
+			"WHERE LOWER(username) = LOWER($1) OR LOWER(email) = LOWER($1) "+
+			"ORDER BY (username = $1) DESC, (email = $1) DESC LIMIT 1",
+		identifier,
+	).Scan(&uid, &username, &email, &passwordHash, &fullName, &avatarURLPtr, &emailVerified)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			apperr.StatusMessage(http.StatusUnauthorized, "Username or password is not valid").WriteResponse(w)
+			return
+		}
+		if isUndefinedTableErr(err) {
+			apperr.StatusMessage(http.StatusServiceUnavailable, "Account login is unavailable on this server").WriteResponse(w)
+			return
+		}
+		apperr.Internal(err.Error()).WriteResponse(w)
+		return
+	}
+
+	if passwordHash == nil || *passwordHash == "" {
+		apperr.StatusMessage(http.StatusUnauthorized, "This account uses SSO login. Please use CNC SSO to sign in.").WriteResponse(w)
+		return
+	}
+
+	if !middleware.VerifyPassword(body.Password, *passwordHash) {
+		apperr.StatusMessage(http.StatusUnauthorized, "Username or password is not valid").WriteResponse(w)
+		return
+	}
+
+	if !emailVerified {
+		apperr.SetCacheControl(w, apperr.CacheControlPrivateNoStore)
+		apperr.WriteExpressJSON(w, http.StatusForbidden, verificationRequiredErrorResponse{
+			Status:               http.StatusForbidden,
+			Code:                 codeEmailNotVerified,
+			RequiresVerification: true,
+			Email:                maskEmail(email),
+			Message:              "Please activate your account via the link sent to your email before signing in.",
+		})
+		return
+	}
+
+	avatarURL := ""
+	if avatarURLPtr != nil {
+		avatarURL = sanitizeImageURL(*avatarURLPtr)
+	}
+	cleanFullName := strings.TrimSpace(fullName)
+
+	token, signErr := middleware.SignJWT(middleware.JwtUser{
+		Username:       username,
+		Email:          email,
+		ID:             uid,
+		FullName:       cleanFullName,
+		AvatarImageURL: avatarURL,
+	}, st.Config.AccessTokenSecret)
+	if signErr != nil {
+		signErr.WriteResponse(w)
+		return
+	}
+	if st.Redis != nil {
+		redisclient.Delete(r.Context(), st.Redis, redisclient.KeyRateLimit("login:acct", normIdent))
+	}
+	if st.UserCache != nil {
+		verified := true
+		st.UserCache.Set(state.CachedUserProfile{
+			ID:             uid,
+			Username:       username,
+			Email:          email,
+			FullName:       cleanFullName,
+			AvatarImageURL: avatarURL,
+			EmailVerified:  &verified,
+			CachedAt:       time.Now().UTC(),
+		})
+	}
+
+	apperr.SetCacheControl(w, apperr.CacheControlPrivateNoStore)
+	apperr.WriteExpressJSON(w, http.StatusOK, loginResponse{
+		Token:          token,
+		UserID:         uid,
+		Username:       username,
+		FullName:       cleanFullName,
+		AvatarImageURL: avatarURL,
 	})
 }
 

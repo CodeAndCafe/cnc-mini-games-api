@@ -51,7 +51,9 @@ func TestBuildAppHandlerRegistersAllMinigameRoutesAndGroups(t *testing.T) {
 		{http.MethodHead, "/health", "json_api_routes"},
 		{http.MethodGet, "/health/ready", "json_api_routes"},
 
-		// Rauthy OIDC SSO & profile/logout
+		// Rauthy OIDC SSO, password login & profile/logout
+		{http.MethodPost, "/api/users/login", "json_api_routes"},
+		{http.MethodPost, "/api/auth/login", "json_api_routes"},
 		{http.MethodGet, "/auth/rauthy", "json_api_routes"},
 		{http.MethodGet, "/auth/rauthy/login", "json_api_routes"},
 		{http.MethodGet, "/auth/rauthy/callback", "json_api_routes"},

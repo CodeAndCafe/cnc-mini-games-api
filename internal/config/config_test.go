@@ -95,4 +95,14 @@ func TestValidateProductionLookupFailClosed(t *testing.T) {
 	if strings.Contains(cfgR.String(), "super-secret-rauthy") {
 		t.Fatalf("AppConfig.String() leaked RAUTHY_CLIENT_SECRET: %s", cfgR.String())
 	}
+
+	// Bare origin RAUTHY_ISSUER=https://sso.codeandcafe.com/ also normalizes to /auth/v1/oidc/authorize.
+	valid["RAUTHY_ISSUER"] = "https://sso.codeandcafe.com/"
+	cfgBare := FromEnvWithLookup(mapLookup(valid))
+	if cfgBare.Rauthy == nil ||
+		cfgBare.Rauthy.IssuerBase != "https://sso.codeandcafe.com/auth/v1" ||
+		cfgBare.Rauthy.AuthorizationURL != "https://sso.codeandcafe.com/auth/v1/oidc/authorize" ||
+		cfgBare.Rauthy.TokenURL != "https://sso.codeandcafe.com/auth/v1/oidc/token" {
+		t.Fatalf("bare RAUTHY_ISSUER failed normalization: %+v", cfgBare.Rauthy)
+	}
 }

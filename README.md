@@ -15,7 +15,7 @@ Standalone Pure Go 1.26 (`net/http` ServeMux, `pgx/v5`, `go-redis/v9`, SSE) auth
 ## Key Endpoints
 
 - Health & probes: `GET /health`, `GET /health/ready`, `--healthcheck`, `--version`
-- Rauthy OIDC SSO & Auth: `GET /auth/rauthy` (`GET /auth/rauthy/login`), `GET /auth/rauthy/callback`, `GET /auth/sso-callback`, `GET /api/users/profile` (`GET /api/auth/me`), `GET|POST /auth/logout` (`POST /api/auth/logout`)
+- Rauthy OIDC SSO & Auth: `POST /api/users/login` (`POST /api/auth/login`), `GET /auth/rauthy` (`GET /auth/rauthy/login`), `GET /auth/rauthy/callback`, `GET /auth/sso-callback`, `GET /api/users/profile` (`GET /api/auth/me`), `GET|POST /auth/logout` (`POST /api/auth/logout`)
 - Guest Session & Claim: `POST|GET|PATCH /api/minigames/guest-session`, `POST /api/minigames/guest-session/claim`
 - Per-game rooms (`{game}` in `monopoly | gunny | uno | kittens`):
   - `GET|POST /api/minigames/{game}/rooms`

@@ -1,6 +1,7 @@
 package ssoauth
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/config"
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/db"
+	"github.com/CodeAndCafe/cnc-mini-games-api/internal/handlers/minigamehandler"
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/middleware"
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/realtime"
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/state"
@@ -36,7 +38,7 @@ func newTestSSOState(t *testing.T, issuerURL string) (*state.AppState, *http.Ser
 	cb := "https://api.mini-games.codeandcafe.com/auth/rauthy/callback"
 	var rauthyCfg *config.RauthyConfig
 	if issuerURL != "" {
-		base := strings.TrimRight(issuerURL, "/")
+		base := config.NormalizeRauthyIssuer(issuerURL)
 		rauthyCfg = &config.RauthyConfig{
 			IssuerBase:       base,
 			RawIssuer:        base + "/",
@@ -86,7 +88,7 @@ func TestRauthyLoginCallbackProfileAndLogoutFlow(t *testing.T) {
 	var lastCodeVerifier string
 	mockProvider = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/oidc/token":
+		case "/auth/v1/oidc/token":
 			if err := r.ParseForm(); err != nil {
 				http.Error(w, "bad form", http.StatusBadRequest)
 				return
@@ -98,7 +100,7 @@ func TestRauthyLoginCallbackProfileAndLogoutFlow(t *testing.T) {
 			}
 			now := time.Now().UTC().Unix()
 			idTok := makeMockIDToken(t, map[string]any{
-				"iss":                mockProvider.URL,
+				"iss":                mockProvider.URL + "/auth/v1",
 				"sub":                "rauthy-sub-001",
 				"aud":                "cnc-mini-games",
 				"iat":                now - 5,
@@ -110,7 +112,7 @@ func TestRauthyLoginCallbackProfileAndLogoutFlow(t *testing.T) {
 				"id_token":     idTok,
 				"access_token": "mock-access-tok",
 			})
-		case "/oidc/userinfo":
+		case "/auth/v1/oidc/userinfo":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"name":  "Player One",
 				"email": "player1@codeandcafe.com",
@@ -121,6 +123,7 @@ func TestRauthyLoginCallbackProfileAndLogoutFlow(t *testing.T) {
 	}))
 	defer mockProvider.Close()
 
+	// Pass bare origin mockProvider.URL to verify NormalizeRauthyIssuer appends /auth/v1 cleanly!
 	st, mux := newTestSSOState(t, mockProvider.URL)
 
 	// 1. Safe redirect preserved; unsafe external redirect stripped.
@@ -309,5 +312,105 @@ func TestUpsertSharedSSOUserAgainstPostgresUsersTable(t *testing.T) {
 	}
 	if u2.ID != u1.ID || u2.FullName != "Shared SSO Updated" {
 		t.Fatalf("expected same user updated, got u1=%+v u2=%+v", u1, u2)
+	}
+
+	// 3. Test cnc-blog username/email + bcrypt password login, profile lookup, and mini-game guest claim!
+	if conn2, acqErr := scopedPool.Acquire(ctx); acqErr == nil {
+		if schErr := db.EnsureSchema(ctx, conn2); schErr != nil {
+			conn2.Release()
+			t.Fatalf("EnsureSchema on shared schema: %v", schErr)
+		}
+		conn2.Release()
+	}
+
+	bcryptHash, hashErr := middleware.HashPassword("BlogPass#2026")
+	if hashErr != nil {
+		t.Fatalf("HashPassword: %v", hashErr)
+	}
+	_, err = scopedPool.Exec(ctx, `
+		INSERT INTO users (id, username, email, password, full_name, avatar_image_url, email_verified)
+		VALUES
+			('01900000-0000-7000-8000-000000000101', 'bloghero', 'bloghero@codeandcafe.com', $1, 'Blog Hero', 'https://cdn.codeandcafe.com/hero.webp', TRUE),
+			('01900000-0000-7000-8000-000000000102', 'unverified', 'unverified@codeandcafe.com', $1, 'Unverified User', NULL, FALSE),
+			('01900000-0000-7000-8000-000000000103', 'ssoonly', 'ssoonly@codeandcafe.com', NULL, 'SSO Only', NULL, TRUE)
+	`, bcryptHash)
+	if err != nil {
+		t.Fatalf("seed blog users: %v", err)
+	}
+
+	fullMux := http.NewServeMux()
+	RegisterRoutes(fullMux, st)
+	minigamehandler.RegisterJSONRoutes(fullMux, st)
+
+	postJSON := func(path string, payload map[string]any, headers map[string]string) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(payload)
+		req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		fullMux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Wrong password -> 401
+	if rec := postJSON("/api/users/login", map[string]any{"username": "bloghero", "password": "wrong"}, nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("wrong password = %d, want 401", rec.Code)
+	}
+	// SSO-only user -> 401
+	if rec := postJSON("/api/users/login", map[string]any{"username": "ssoonly", "password": "BlogPass#2026"}, nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("sso-only user password login = %d, want 401", rec.Code)
+	}
+	// Unverified user -> 403 EMAIL_NOT_VERIFIED
+	recUnv := postJSON("/api/users/login", map[string]any{"username": "unverified", "password": "BlogPass#2026"}, nil)
+	if recUnv.Code != http.StatusForbidden || !strings.Contains(recUnv.Body.String(), "EMAIL_NOT_VERIFIED") {
+		t.Fatalf("unverified login = %d %s, want 403 EMAIL_NOT_VERIFIED", recUnv.Code, recUnv.Body.String())
+	}
+
+	// Valid login by EMAIL (case-insensitive) -> 200 with token, userId, username, fullName, avatarImageUrl
+	recLogin := postJSON("/api/users/login", map[string]any{"username": "BLOGHERO@CODEANDCAFE.COM", "password": "BlogPass#2026"}, nil)
+	if recLogin.Code != http.StatusOK {
+		t.Fatalf("valid email login = %d %s", recLogin.Code, recLogin.Body.String())
+	}
+	var lResp loginResponse
+	if err := json.Unmarshal(recLogin.Body.Bytes(), &lResp); err != nil {
+		t.Fatalf("decode loginResponse: %v", err)
+	}
+	if lResp.Token == "" || lResp.Username != "bloghero" || lResp.FullName != "Blog Hero" || lResp.UserID.String() != "01900000-0000-7000-8000-000000000101" {
+		t.Fatalf("unexpected loginResponse: %+v", lResp)
+	}
+
+	// Use issued JWT to call GET /api/users/profile
+	reqProf := httptest.NewRequest(http.MethodGet, "/api/users/profile", nil)
+	reqProf.Header.Set("Authorization", "Bearer "+lResp.Token)
+	recProf := httptest.NewRecorder()
+	fullMux.ServeHTTP(recProf, reqProf)
+	if recProf.Code != http.StatusOK || !strings.Contains(recProf.Body.String(), "Blog Hero") {
+		t.Fatalf("GET /api/users/profile with blog login JWT = %d %s", recProf.Code, recProf.Body.String())
+	}
+
+	// Use issued JWT to claim a mini-game guest session AND create a Monopoly room!
+	recGuest := postJSON("/api/minigames/guest-session", map[string]any{"displayName": "GuestPlayer"}, nil)
+	if recGuest.Code != http.StatusCreated {
+		t.Fatalf("create guest = %d %s", recGuest.Code, recGuest.Body.String())
+	}
+	var gResp struct {
+		GuestToken string `json:"guestToken"`
+	}
+	_ = json.Unmarshal(recGuest.Body.Bytes(), &gResp)
+
+	recClaim := postJSON("/api/minigames/guest-session/claim", map[string]any{"guestToken": gResp.GuestToken}, map[string]string{
+		"Authorization": "Bearer " + lResp.Token,
+	})
+	if recClaim.Code != http.StatusOK {
+		t.Fatalf("claim guest with blog login JWT = %d %s", recClaim.Code, recClaim.Body.String())
+	}
+
+	recRoom := postJSON("/api/minigames/monopoly/rooms", map[string]any{"mode": "solo_ai", "maxPlayers": 2}, map[string]string{
+		"Authorization": "Bearer " + lResp.Token,
+	})
+	if recRoom.Code != http.StatusCreated || !strings.Contains(recRoom.Body.String(), "Blog Hero") {
+		t.Fatalf("create monopoly room with blog login JWT = %d %s", recRoom.Code, recRoom.Body.String())
 	}
 }
