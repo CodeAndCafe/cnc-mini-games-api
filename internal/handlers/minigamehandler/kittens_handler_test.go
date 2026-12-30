@@ -384,7 +384,8 @@ func TestKittensOnline2PLifecycleZeroLeakSSEAndGuestClaim(t *testing.T) {
 	}
 	var lbResp mgmodel.KittensLeaderboardResponse
 	_ = json.Unmarshal(lbRec.Body.Bytes(), &lbResp)
-	if lbResp.Total != 1 || lbResp.MyEntry == nil || lbResp.MyEntry.PlayerID != p2ID || lbResp.MyEntry.ChaosWins != 1 || lbResp.MyEntry.DefusesUsed != 1 {
+	// Both players who completed the chaos match are ranked under mode=chaos (0-win participants stay visible).
+	if lbResp.Total != 2 || lbResp.Entries[0].PlayerID != p2ID || lbResp.MyEntry == nil || lbResp.MyEntry.PlayerID != p2ID || lbResp.MyEntry.ChaosWins != 1 || lbResp.MyEntry.DefusesUsed != 1 {
 		t.Fatalf("unexpected kittens leaderboard: %+v myEntry=%+v", lbResp, lbResp.MyEntry)
 	}
 
@@ -491,6 +492,107 @@ func TestKittensSoloAIEmoteAndLeaveTakeover(t *testing.T) {
 	rLeave := doJSON(t, mux, http.MethodPost, "/api/minigames/kittens/rooms/"+created.Room.ID+"/leave", map[string]any{}, hdrs)
 	if rLeave.Code != http.StatusOK {
 		t.Fatalf("leave = %d %s", rLeave.Code, rLeave.Body.String())
+	}
+}
+
+func TestKittensPartyPack10PlayerSoloOnlineConfigFillBotsAndRematch(t *testing.T) {
+	st := newTestState(t)
+	mux := newTestMux(st)
+
+	_, hostJWT := signUserJWT(t, st, "kittens_party_host")
+	hostHdrs := map[string]string{"Authorization": "Bearer " + hostJWT}
+	g2 := createTestGuest(t, mux, "Party Guest 2")
+	g2Hdrs := map[string]string{guestTokenHeader: g2.GuestToken}
+
+	// 1. 10-player Solo AI Chaos match -> 1 human + 9 UNIQUE bot names, Party Pack x2 (180 cards)!
+	recSolo10 := doJSON(t, mux, http.MethodPost, "/api/minigames/kittens/rooms", map[string]any{
+		"mode":         "chaos",
+		"maxPlayers":   10,
+		"isSoloAi":     true,
+		"aiDifficulty": "medium",
+		"avatarId":     "king",
+	}, hostHdrs)
+	if recSolo10.Code != http.StatusCreated {
+		t.Fatalf("create 10P solo kittens = %d %s", recSolo10.Code, recSolo10.Body.String())
+	}
+	var solo10 kittensRoomEnvelopeResponse
+	_ = json.Unmarshal(recSolo10.Body.Bytes(), &solo10)
+	if solo10.Room.Status != "playing" || len(solo10.Room.Players) != 10 || solo10.Room.GameState == nil {
+		t.Fatalf("expected 10P playing solo room, got %+v", solo10.Room)
+	}
+	if solo10.Room.GameState.DeckScale != 2 || !solo10.Room.GameState.IsPartyPack || solo10.Room.GameState.TotalDeckSize != 180 {
+		t.Fatalf("expected Party Pack x2 (180 cards), got scale=%d party=%v total=%d",
+			solo10.Room.GameState.DeckScale, solo10.Room.GameState.IsPartyPack, solo10.Room.GameState.TotalDeckSize)
+	}
+	seenBots := make(map[string]bool, 9)
+	for _, p := range solo10.Room.Players {
+		if p.IsAI {
+			if seenBots[p.DisplayName] {
+				t.Fatalf("duplicate bot name %q in 10P match: %+v", p.DisplayName, solo10.Room.Players)
+			}
+			seenBots[p.DisplayName] = true
+		}
+	}
+	if len(seenBots) != 9 {
+		t.Fatalf("expected 9 unique bot names, got %d", len(seenBots))
+	}
+
+	// 2. Online waiting room configured up to 10 players, joined by guest, started with fillBots -> 10P Classic (113 cards)!
+	recWait := doJSON(t, mux, http.MethodPost, "/api/minigames/kittens/rooms", map[string]any{
+		"mode":       "classic",
+		"maxPlayers": 6,
+	}, hostHdrs)
+	if recWait.Code != http.StatusCreated {
+		t.Fatalf("create 6P online kittens = %d %s", recWait.Code, recWait.Body.String())
+	}
+	var waitRoom kittensRoomEnvelopeResponse
+	_ = json.Unmarshal(recWait.Body.Bytes(), &waitRoom)
+	recCfg := doJSON(t, mux, http.MethodPost, "/api/minigames/kittens/rooms/"+waitRoom.Room.ID+"/config", map[string]any{
+		"maxPlayers": 10,
+	}, hostHdrs)
+	if recCfg.Code != http.StatusOK {
+		t.Fatalf("config maxPlayers=10 = %d %s", recCfg.Code, recCfg.Body.String())
+	}
+	_ = doJSON(t, mux, http.MethodPost, "/api/minigames/kittens/rooms/"+waitRoom.Room.RoomCode+"/join", map[string]any{}, g2Hdrs)
+	recStart := doJSON(t, mux, http.MethodPost, "/api/minigames/kittens/rooms/"+waitRoom.Room.ID+"/start", map[string]any{
+		"fillBots": true,
+	}, hostHdrs)
+	if recStart.Code != http.StatusOK {
+		t.Fatalf("start 10P fillBots = %d %s", recStart.Code, recStart.Body.String())
+	}
+	var started10 kittensRoomEnvelopeResponse
+	_ = json.Unmarshal(recStart.Body.Bytes(), &started10)
+	if len(started10.Room.Players) != 10 || started10.Room.GameState == nil ||
+		started10.Room.GameState.TotalDeckSize != 113 || !started10.Room.GameState.IsPartyPack {
+		t.Fatalf("expected 10P Classic Party Pack (113 cards), got players=%d gs=%+v",
+			len(started10.Room.Players), started10.Room.GameState)
+	}
+
+	// 3. Rematch preserves maxPlayers=10 on finished Party Pack room!
+	mgr := kittensManagerForState(st)
+	rm := mgr.getRoom(started10.Room.ID)
+	rm.mu.Lock()
+	for i := 1; i < len(rm.Game.Players); i++ {
+		rm.Game.DiscardPile = append(rm.Game.DiscardPile, rm.Game.Players[i].Hand...)
+		rm.Game.Players[i].Hand = nil
+		rm.Game.Players[i].Alive = false
+		rm.Game.Players[i].Eliminated = true
+		rm.Game.Players[i].EliminatedOrder = i
+	}
+	rm.Game.WinnerID = rm.Game.Players[0].ID
+	rm.Game.Phase = kittens.PhaseMatchOver
+	rm.Game.FinalStandings = kittens.ComputeFinalStandings(rm.Game)
+	rm.Status = "finished"
+	rm.mu.Unlock()
+
+	recRematch := doJSON(t, mux, http.MethodPost, "/api/minigames/kittens/rooms/"+started10.Room.ID+"/rematch", map[string]any{}, hostHdrs)
+	if recRematch.Code != http.StatusOK {
+		t.Fatalf("rematch 10P = %d %s", recRematch.Code, recRematch.Body.String())
+	}
+	var rematch kittensRematchResponse
+	_ = json.Unmarshal(recRematch.Body.Bytes(), &rematch)
+	if rematch.Room.MaxPlayers != 10 {
+		t.Fatalf("rematch expected maxPlayers=10, got %d", rematch.Room.MaxPlayers)
 	}
 }
 

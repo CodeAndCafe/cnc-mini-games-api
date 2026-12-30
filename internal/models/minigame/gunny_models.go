@@ -15,29 +15,39 @@ const (
 
 // GunnyLeaderboardEntry is one ranked row returned by GET /api/minigames/gunny/leaderboard.
 type GunnyLeaderboardEntry struct {
-	Rank         int     `json:"rank"`
-	PlayerType   string  `json:"playerType"` // "user" | "guest"
-	PlayerID     string  `json:"playerId"`
-	DisplayName  string  `json:"displayName"`
-	Username     *string `json:"username"`
-	AvatarURL    *string `json:"avatarUrl"`
-	AvatarSeed   *string `json:"avatarSeed"`
-	EloRating    int     `json:"eloRating"`
-	GamesPlayed  int     `json:"gamesPlayed"`
-	Wins         int     `json:"wins"`
-	WinRate      float64 `json:"winRate"`
-	BossClears   int     `json:"bossClears"`
-	TotalDamage  int64   `json:"totalDamage"`
-	PitKOs       int     `json:"pitKos"`
-	BestHit      int     `json:"bestHit"`
-	BestScore    int     `json:"bestScore"`
-	LastPlayedAt *string `json:"lastPlayedAt"`
+	Rank           int      `json:"rank"`
+	PlayerType     string   `json:"playerType"` // "user" | "guest"
+	PlayerID       string   `json:"playerId"`
+	DisplayName    string   `json:"displayName"`
+	Username       *string  `json:"username"`
+	AvatarURL      *string  `json:"avatarUrl"`
+	AvatarSeed     *string  `json:"avatarSeed"`
+	EloRating      int      `json:"eloRating"`
+	PeakElo        int      `json:"peakElo"`
+	GamesPlayed    int      `json:"gamesPlayed"`
+	Wins           int      `json:"wins"`
+	Losses         int      `json:"losses"`
+	WinRate        float64  `json:"winRate"`
+	BossClears     int      `json:"bossClears"`
+	TotalKills     int      `json:"totalKills"`
+	PvPWins        int      `json:"pvpWins"`
+	BossRushClears int      `json:"bossRushClears"`
+	TotalDamage    int64    `json:"totalDamage"`
+	PitKOs         int      `json:"pitKos"`
+	BestHit        int      `json:"bestHit"`
+	BestScore      int      `json:"bestScore"`
+	CurrentStreak  int      `json:"currentStreak"`
+	BestStreak     int      `json:"bestStreak"`
+	RankTier       RankTier `json:"rankTier"`
+	LastPlayedAt   *string  `json:"lastPlayedAt"`
 }
 
-// GunnyLeaderboardQuery encapsulates validated filter, sort, and pagination parameters.
+// GunnyLeaderboardQuery encapsulates validated filter, mode, sort, search, and pagination parameters.
 type GunnyLeaderboardQuery struct {
 	Filter string // "all" | "member" | "guest"
-	Sort   string // "elo" | "wins" | "boss_clears" | "pit_kos" | "best_score"
+	Mode   string // "all" | "solo_pvp" | "online_pvp" | "boss_raid" | "boss_rush" | "nightmare" | "chaos_mutator" | "timed_raid" | "pvp_2v2" | "pvp_4p_ffa"
+	Sort   string // "elo" | "wins" | "boss_clears" | "pit_kos" | "best_score" | "total_kills" | "best_streak"
+	Search string
 	Limit  int
 	Offset int
 }
@@ -52,6 +62,28 @@ func (q GunnyLeaderboardQuery) Normalize() GunnyLeaderboardQuery {
 	default:
 		q.Filter = "all"
 	}
+	switch strings.ToLower(strings.TrimSpace(q.Mode)) {
+	case "solo_pvp", "solo":
+		q.Mode = "solo_pvp"
+	case "online_pvp", "online", "pvp":
+		q.Mode = "online_pvp"
+	case "boss_raid", "boss", "pve", "campaign":
+		q.Mode = "boss_raid"
+	case "boss_rush":
+		q.Mode = "boss_rush"
+	case "nightmare":
+		q.Mode = "nightmare"
+	case "chaos_mutator", "chaos":
+		q.Mode = "chaos_mutator"
+	case "timed_raid", "timed":
+		q.Mode = "timed_raid"
+	case "pvp_2v2", "2v2", "teams":
+		q.Mode = "pvp_2v2"
+	case "pvp_4p_ffa", "4p_ffa", "ffa":
+		q.Mode = "pvp_4p_ffa"
+	default:
+		q.Mode = "all"
+	}
 	switch strings.ToLower(strings.TrimSpace(q.Sort)) {
 	case "wins":
 		q.Sort = "wins"
@@ -61,8 +93,16 @@ func (q GunnyLeaderboardQuery) Normalize() GunnyLeaderboardQuery {
 		q.Sort = "pit_kos"
 	case "best_score", "score":
 		q.Sort = "best_score"
+	case "total_kills", "kills":
+		q.Sort = "total_kills"
+	case "best_streak", "streak":
+		q.Sort = "best_streak"
 	default:
 		q.Sort = "elo"
+	}
+	q.Search = strings.TrimSpace(q.Search)
+	if len([]rune(q.Search)) > 48 {
+		q.Search = string([]rune(q.Search)[:48])
 	}
 	if q.Limit <= 0 {
 		q.Limit = DefaultGunnyLeaderboardSize
@@ -78,7 +118,7 @@ func (q GunnyLeaderboardQuery) Normalize() GunnyLeaderboardQuery {
 
 // CacheSignature returns a deterministic key string for Valkey caching.
 func (q GunnyLeaderboardQuery) CacheSignature() string {
-	return fmt.Sprintf("%s|%s|%d|%d", q.Filter, q.Sort, q.Limit, q.Offset)
+	return fmt.Sprintf("%s|%s|%s|%s|%d|%d", q.Filter, q.Mode, q.Sort, strings.ToLower(q.Search), q.Limit, q.Offset)
 }
 
 // GunnyLeaderboardPage is the cacheable shared page of Gunny leaderboard entries.
@@ -88,7 +128,9 @@ type GunnyLeaderboardPage struct {
 	Limit   int                     `json:"limit"`
 	Offset  int                     `json:"offset"`
 	Filter  string                  `json:"filter"`
+	Mode    string                  `json:"mode"`
 	Sort    string                  `json:"sort"`
+	Search  string                  `json:"search,omitempty"`
 }
 
 // GunnyLeaderboardResponse is the full JSON envelope returned to clients.
@@ -99,7 +141,9 @@ type GunnyLeaderboardResponse struct {
 	Limit   int                     `json:"limit"`
 	Offset  int                     `json:"offset"`
 	Filter  string                  `json:"filter"`
+	Mode    string                  `json:"mode"`
 	Sort    string                  `json:"sort"`
+	Search  string                  `json:"search,omitempty"`
 }
 
 // GunnyMatchHistoryItem represents one finished Gunny match from a viewer's perspective.

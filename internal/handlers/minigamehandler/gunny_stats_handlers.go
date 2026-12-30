@@ -27,7 +27,9 @@ func getGunnyLeaderboard(w http.ResponseWriter, r *http.Request, st *state.AppSt
 	}
 	params := mgmodel.GunnyLeaderboardQuery{
 		Filter: r.URL.Query().Get("filter"),
+		Mode:   r.URL.Query().Get("mode"),
 		Sort:   r.URL.Query().Get("sort"),
+		Search: r.URL.Query().Get("search"),
 		Limit:  parseIntQueryParam(r, "limit", mgmodel.DefaultGunnyLeaderboardSize),
 		Offset: parseIntQueryParam(r, "offset", 0),
 	}.Normalize()
@@ -70,7 +72,9 @@ func getGunnyLeaderboard(w http.ResponseWriter, r *http.Request, st *state.AppSt
 		Limit:   page.Limit,
 		Offset:  page.Offset,
 		Filter:  page.Filter,
+		Mode:    page.Mode,
 		Sort:    page.Sort,
+		Search:  page.Search,
 	})
 }
 

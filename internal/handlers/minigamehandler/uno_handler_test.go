@@ -461,7 +461,8 @@ func TestUnoOnline2PLifecycleZeroLeakSSEAndGuestClaim(t *testing.T) {
 	recMemberLB := doJSON(t, mux, http.MethodGet, "/api/minigames/uno/leaderboard?filter=member&mode=classic", nil, claimHdrs)
 	var mlb mgmodel.UnoLeaderboardResponse
 	_ = json.Unmarshal(recMemberLB.Body.Bytes(), &mlb)
-	if mlb.Total != 1 || mlb.Entries[0].PlayerID != claimUserID.String() {
+	// Both registered members who played classic appear under filter=member&mode=classic, with winner at rank #1.
+	if mlb.Total != 2 || mlb.Entries[0].PlayerID != claimUserID.String() {
 		t.Fatalf("unexpected member uno leaderboard after claim: %+v", mlb)
 	}
 

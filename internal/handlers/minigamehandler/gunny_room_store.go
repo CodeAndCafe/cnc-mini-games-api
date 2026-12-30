@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -478,7 +479,7 @@ func persistCompletedGunnyMatchIfNeeded(ctx context.Context, st *state.AppState,
 			return
 		}
 		rm.MatchPersisted = true
-		redisclient.BumpVersion(ctx, st.Redis, redisclient.KeyMinigameGunnyLeaderboardVersion)
+		bumpGameLeaderboardVersion(ctx, st, redisclient.KeyMinigameGunnyLeaderboardVersion)
 		return
 	}
 	mgr.recordMemGunnyMatch(rec)
@@ -508,9 +509,19 @@ func (m *GunnyRoomManager) claimMemGunnyGuestToUser(guestID uuid.UUID, reg Calle
 		merged = gRow.entry.GamesPlayed
 		if uRow, hasU := m.memLB[uKey]; hasU {
 			uRow.entry.EloRating = weightedMergeELO(uRow.entry.EloRating, uRow.entry.GamesPlayed, gRow.entry.EloRating, gRow.entry.GamesPlayed, gunny.MinELO)
+			if gRow.entry.PeakElo > uRow.entry.PeakElo {
+				uRow.entry.PeakElo = gRow.entry.PeakElo
+			}
+			if uRow.entry.EloRating > uRow.entry.PeakElo {
+				uRow.entry.PeakElo = uRow.entry.EloRating
+			}
 			uRow.entry.GamesPlayed += gRow.entry.GamesPlayed
 			uRow.entry.Wins += gRow.entry.Wins
+			uRow.entry.Losses += gRow.entry.Losses
 			uRow.entry.BossClears += gRow.entry.BossClears
+			uRow.entry.TotalKills += gRow.entry.TotalKills
+			uRow.entry.PvPWins += gRow.entry.PvPWins
+			uRow.entry.BossRushClears += gRow.entry.BossRushClears
 			uRow.entry.TotalDamage += gRow.entry.TotalDamage
 			uRow.entry.PitKOs += gRow.entry.PitKOs
 			if gRow.entry.BestHit > uRow.entry.BestHit {
@@ -518,6 +529,9 @@ func (m *GunnyRoomManager) claimMemGunnyGuestToUser(guestID uuid.UUID, reg Calle
 			}
 			if gRow.entry.BestScore > uRow.entry.BestScore {
 				uRow.entry.BestScore = gRow.entry.BestScore
+			}
+			if gRow.entry.BestStreak > uRow.entry.BestStreak {
+				uRow.entry.BestStreak = gRow.entry.BestStreak
 			}
 			if uRow.entry.GamesPlayed > 0 {
 				uRow.entry.WinRate = math.Round((float64(uRow.entry.Wins)/float64(uRow.entry.GamesPlayed))*1000) / 10
@@ -563,6 +577,7 @@ func (m *GunnyRoomManager) recordMemGunnyMatch(rec mgmodel.GunnyMatchRecordInput
 					AvatarURL:   optStringPtr(pl.AvatarURL),
 					AvatarSeed:  optStringPtr(pl.AvatarSeed),
 					EloRating:   gunny.DefaultInitialELO,
+					PeakElo:     gunny.DefaultInitialELO,
 				},
 			}
 			m.memLB[key] = row
@@ -572,13 +587,30 @@ func (m *GunnyRoomManager) recordMemGunnyMatch(rec mgmodel.GunnyMatchRecordInput
 		if row.entry.EloRating < gunny.MinELO {
 			row.entry.EloRating = gunny.MinELO
 		}
+		if row.entry.EloRating > row.entry.PeakElo {
+			row.entry.PeakElo = row.entry.EloRating
+		}
 		row.entry.GamesPlayed++
 		if pl.Placement == 1 {
 			row.entry.Wins++
+			row.entry.CurrentStreak++
+			if row.entry.CurrentStreak > row.entry.BestStreak {
+				row.entry.BestStreak = row.entry.CurrentStreak
+			}
+			if rec.Mode == "solo_pvp" || rec.Mode == "online_pvp" {
+				row.entry.PvPWins++
+			}
+			if rec.PvEMode == "boss_rush" {
+				row.entry.BossRushClears++
+			}
+		} else {
+			row.entry.Losses++
+			row.entry.CurrentStreak = 0
 		}
 		if pl.BossKilled {
 			row.entry.BossClears++
 		}
+		row.entry.TotalKills += pl.Kills
 		row.entry.TotalDamage += int64(pl.DamageDealt)
 		row.entry.PitKOs += pl.PitKOs
 		if pl.BestHit > row.entry.BestHit {
@@ -636,24 +668,62 @@ func (m *GunnyRoomManager) recordMemGunnyMatch(rec mgmodel.GunnyMatchRecordInput
 	}
 }
 
+func gunnyHistoryMatchesMode(h mgmodel.GunnyMatchHistoryItem, mode string) bool {
+	switch mode {
+	case "solo_pvp", "online_pvp", "boss_raid":
+		return h.Mode == mode
+	case "boss_rush", "nightmare", "chaos_mutator", "timed_raid":
+		return h.PvEMode != nil && *h.PvEMode == mode
+	case "pvp_2v2":
+		if h.Mode != "solo_pvp" && h.Mode != "online_pvp" {
+			return false
+		}
+		return h.PvPFormat != nil && (*h.PvPFormat == "teams" || *h.PvPFormat == "2v2" || *h.PvPFormat == "pvp_2v2")
+	case "pvp_4p_ffa":
+		if h.Mode != "solo_pvp" && h.Mode != "online_pvp" {
+			return false
+		}
+		return h.PvPFormat != nil && (*h.PvPFormat == "ffa" || *h.PvPFormat == "4p_ffa" || *h.PvPFormat == "pvp_4p_ffa")
+	default:
+		return true
+	}
+}
+
 func (m *GunnyRoomManager) queryMemGunnyLeaderboard(params mgmodel.GunnyLeaderboardQuery, caller *CallerIdentity) mgmodel.GunnyLeaderboardResponse {
 	p := params.Normalize()
+	searchLower := strings.ToLower(p.Search)
 	m.memMu.RLock()
-	rows := make([]mgmodel.GunnyLeaderboardEntry, 0, len(m.memLB))
-	for _, r := range m.memLB {
+	allEligible := make([]mgmodel.GunnyLeaderboardEntry, 0, len(m.memLB))
+	for key, r := range m.memLB {
 		e := r.entry
+		if e.PeakElo < e.EloRating {
+			e.PeakElo = e.EloRating
+		}
+		e.RankTier = mgmodel.ComputeRankTier(e.EloRating)
 		if p.Filter == "member" && e.PlayerType != "user" {
 			continue
 		}
 		if p.Filter == "guest" && e.PlayerType != "guest" {
 			continue
 		}
-		rows = append(rows, e)
+		if p.Mode != "all" {
+			hasMode := false
+			for _, h := range m.memHistory[key] {
+				if gunnyHistoryMatchesMode(h, p.Mode) {
+					hasMode = true
+					break
+				}
+			}
+			if !hasMode {
+				continue
+			}
+		}
+		allEligible = append(allEligible, e)
 	}
 	m.memMu.RUnlock()
 
-	sort.Slice(rows, func(i, j int) bool {
-		a, b := rows[i], rows[j]
+	sort.Slice(allEligible, func(i, j int) bool {
+		a, b := allEligible[i], allEligible[j]
 		switch p.Sort {
 		case "wins":
 			if a.Wins != b.Wins {
@@ -671,6 +741,14 @@ func (m *GunnyRoomManager) queryMemGunnyLeaderboard(params mgmodel.GunnyLeaderbo
 			if a.BestScore != b.BestScore {
 				return a.BestScore > b.BestScore
 			}
+		case "total_kills":
+			if a.TotalKills != b.TotalKills {
+				return a.TotalKills > b.TotalKills
+			}
+		case "best_streak":
+			if a.BestStreak != b.BestStreak {
+				return a.BestStreak > b.BestStreak
+			}
 		}
 		if a.EloRating != b.EloRating {
 			return a.EloRating > b.EloRating
@@ -682,12 +760,21 @@ func (m *GunnyRoomManager) queryMemGunnyLeaderboard(params mgmodel.GunnyLeaderbo
 	})
 
 	var myEntry *mgmodel.GunnyLeaderboardEntry
-	for idx := range rows {
-		rows[idx].Rank = idx + 1
-		if caller != nil && rows[idx].PlayerType == caller.PlayerType && rows[idx].PlayerID == caller.PlayerID.String() {
-			cp := rows[idx]
+	rows := make([]mgmodel.GunnyLeaderboardEntry, 0, len(allEligible))
+	for idx := range allEligible {
+		allEligible[idx].Rank = idx + 1
+		if caller != nil && allEligible[idx].PlayerType == caller.PlayerType && allEligible[idx].PlayerID == caller.PlayerID.String() {
+			cp := allEligible[idx]
 			myEntry = &cp
 		}
+		if searchLower != "" {
+			nameMatch := strings.Contains(strings.ToLower(allEligible[idx].DisplayName), searchLower)
+			userMatch := allEligible[idx].Username != nil && strings.Contains(strings.ToLower(*allEligible[idx].Username), searchLower)
+			if !nameMatch && !userMatch {
+				continue
+			}
+		}
+		rows = append(rows, allEligible[idx])
 	}
 
 	total := len(rows)
@@ -706,6 +793,8 @@ func (m *GunnyRoomManager) queryMemGunnyLeaderboard(params mgmodel.GunnyLeaderbo
 		Limit:   p.Limit,
 		Offset:  p.Offset,
 		Filter:  p.Filter,
+		Mode:    p.Mode,
 		Sort:    p.Sort,
+		Search:  p.Search,
 	}
 }

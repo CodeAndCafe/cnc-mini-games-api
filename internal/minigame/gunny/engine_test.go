@@ -503,7 +503,7 @@ func TestBossRaidAntQueenGuluKingAndMathiasMechanics(t *testing.T) {
 	if gWipe.Actors[mIdx].BossRageState != "charging" || GetMathiasWeakPointRect(&gWipe.Actors[mIdx]) == nil {
 		t.Fatal("expected Mathias turn 3 to enter charging state with exposed weak-point")
 	}
-	gWipe.Actors[0].HP = 1200    // Buffed Calamity Blast (-1350 HP) wipes player!
+	gWipe.Actors[0].HP = 950     // Rebalanced Calamity Blast (-1050 HP) wipes weakened player!
 	ExecuteBossTurn(gWipe, mIdx) // Turn 4: Wipe!
 	if gWipe.Actors[0].Alive || gWipe.Actors[0].KOReason != "wipe" {
 		t.Fatalf("expected uninterrupted Mathias Calamity Blast wipe: alive=%v hp=%d reason=%q",
@@ -690,8 +690,8 @@ func TestGunnyV2FourPlayerFFAScoringAndSquadHeal(t *testing.T) {
 }
 
 func TestGunnyV2DynamicScalingMathiasPhasesFrostEmpressAndSkyDragon(t *testing.T) {
-	// 1. Dynamic 1-4P scaling on Mathias
-	expectedHPs := []int{9600, 13920, 18240, 22560}
+	// 1. Dynamic 1-4P scaling on Mathias (rebalanced base 8200 HP)
+	expectedHPs := []int{8200, 11890, 15580, 19270}
 	for n := 1; n <= 4; n++ {
 		pls := make([]PlayerConfig, n)
 		for i := 0; i < n; i++ {
@@ -718,21 +718,21 @@ func TestGunnyV2DynamicScalingMathiasPhasesFrostEmpressAndSkyDragon(t *testing.T
 		t.Fatal(err)
 	}
 	bIdx := gm.findActorIndex("boss_mathias")
-	// Drop below 65% HP -> Phase 2 awakens with 800 Magma Shield!
-	gm.Actors[bIdx].HP = 6000
+	// Drop below 65% HP -> Phase 2 awakens with 650 Magma Shield!
+	gm.Actors[bIdx].HP = 5000
 	ExecuteBossTurn(gm, bIdx)
-	if gm.Actors[bIdx].BossPhase != 2 || gm.Actors[bIdx].BossShieldHP != 800 {
-		t.Fatalf("expected Mathias Phase 2 + 800 Magma Shield, got phase=%d shield=%d",
+	if gm.Actors[bIdx].BossPhase != 2 || gm.Actors[bIdx].BossShieldHP != 650 {
+		t.Fatalf("expected Mathias Phase 2 + 650 Magma Shield, got phase=%d shield=%d",
 			gm.Actors[bIdx].BossPhase, gm.Actors[bIdx].BossShieldHP)
 	}
 	// Shield absorbs damage before HP!
 	hpBeforeShieldHit := gm.Actors[bIdx].HP
 	ApplyHitDamage(gm, &gm.Actors[0], &gm.Actors[bIdx], 500, 500, false, false, false, false, false)
-	if gm.Actors[bIdx].BossShieldHP != 300 || gm.Actors[bIdx].HP != hpBeforeShieldHit {
-		t.Fatalf("expected shield to absorb 500 dmg (300 left, HP unchanged): shield=%d hp=%d/%d",
+	if gm.Actors[bIdx].BossShieldHP != 150 || gm.Actors[bIdx].HP != hpBeforeShieldHit {
+		t.Fatalf("expected shield to absorb 500 dmg (150 left, HP unchanged): shield=%d hp=%d/%d",
 			gm.Actors[bIdx].BossShieldHP, gm.Actors[bIdx].HP, hpBeforeShieldHit)
 	}
-	// Scaled rage charge: single Frost adds +400 stagger (<750 threshold), MUST stay charging!
+	// Scaled rage charge: single Frost adds +400 stagger (<650 threshold), MUST stay charging!
 	gm.Actors[bIdx].BossRageState = "charging"
 	gm.Actors[bIdx].BossRageDamageTaken = 0
 	ApplyHitDamage(gm, &gm.Actors[0], &gm.Actors[bIdx], 0, 0, false, true, false, false, false)
@@ -740,11 +740,11 @@ func TestGunnyV2DynamicScalingMathiasPhasesFrostEmpressAndSkyDragon(t *testing.T
 		t.Fatalf("single Frost must NOT instant-cheese Mathias rage: state=%s taken=%d",
 			gm.Actors[bIdx].BossRageState, gm.Actors[bIdx].BossRageDamageTaken)
 	}
-	// Second Frost crosses 750 -> interrupted WITHOUT setting FrozenTurns so teammates keep dealing damage
+	// Second Frost crosses 650 -> interrupted WITHOUT setting FrozenTurns so teammates keep dealing damage
 	// and Mathias immediately executes rage_interrupt recoil on his turn!
 	ApplyHitDamage(gm, &gm.Actors[0], &gm.Actors[bIdx], 0, 0, false, true, false, false, false)
 	if gm.Actors[bIdx].BossRageState != "interrupted" || gm.Actors[bIdx].Status.FrozenTurns != 0 {
-		t.Fatalf("two Frosts (800 >= 750) should interrupt Mathias rage with FrozenTurns=0, got state=%q frozen=%d",
+		t.Fatalf("two Frosts (800 >= 650) should interrupt Mathias rage with FrozenTurns=0, got state=%q frozen=%d",
 			gm.Actors[bIdx].BossRageState, gm.Actors[bIdx].Status.FrozenTurns)
 	}
 	// Follow-up shot deals full damage (NOT 0 thaw!) and flame_sweep emits TargetX!
@@ -758,7 +758,7 @@ func TestGunnyV2DynamicScalingMathiasPhasesFrostEmpressAndSkyDragon(t *testing.T
 	}
 	// Phase 3 Enrage (<30% HP) -> Double Action + Meteor Telegraphs!
 	gm.Actors[bIdx].BossRageState = "idle"
-	gm.Actors[bIdx].HP = 2500
+	gm.Actors[bIdx].HP = 2400
 	gm.Actors[bIdx].BossPhaseTurn = 0
 	ExecuteBossTurn(gm, bIdx)
 	if gm.Actors[bIdx].BossPhase != 3 || !gm.Actors[bIdx].BossEnraged || len(gm.HazardZones) == 0 || len(gm.LastShotReplay.Projectiles) != 3 {
@@ -772,8 +772,8 @@ func TestGunnyV2DynamicScalingMathiasPhasesFrostEmpressAndSkyDragon(t *testing.T
 		mapID  MapID
 		wantHP int
 	}{
-		{BossFrostEmpress, MapIcePeak, 10800},
-		{BossSkyDragon, MapBridge, 12500},
+		{BossFrostEmpress, MapIcePeak, 9200},
+		{BossSkyDragon, MapBridge, 10600},
 	} {
 		gb, gErr := NewGame(NewGameConfig{
 			GameID: "stage-" + string(tc.bossID), RoomCode: "STG001", Mode: ModeBossRaid, MapID: tc.mapID, BossID: tc.bossID, Seed: 88,
@@ -834,7 +834,7 @@ func TestGunnyV2AllFivePvEModes(t *testing.T) {
 		t.Fatal(err)
 	}
 	bn := gNight.Actors[gNight.findActorIndex("boss_mathias")]
-	if bn.MaxHP != 13920 || len(bn.BossPhaseThresholds) != 2 || bn.BossPhaseThresholds[0] != 75 || bn.BossPhaseThresholds[1] != 40 {
+	if bn.MaxHP != 11890 || len(bn.BossPhaseThresholds) != 2 || bn.BossPhaseThresholds[0] != 75 || bn.BossPhaseThresholds[1] != 40 {
 		t.Fatalf("unexpected nightmare Mathias scaling: maxHP=%d thresholds=%v", bn.MaxHP, bn.BossPhaseThresholds)
 	}
 

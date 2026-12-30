@@ -429,8 +429,8 @@ func persistCompletedBomberMatchIfNeeded(ctx context.Context, st *state.AppState
 	if st != nil && st.DB != nil {
 		if recErr := mgmodel.RecordCompletedBomberMatch(ctx, st.DB, rec); recErr != nil {
 			slog.Warn("Failed to persist completed Bomber match", "matchId", rec.MatchID, "error", recErr.Message)
-		} else if st.Redis != nil {
-			redisclient.BumpVersion(ctx, st.Redis, redisclient.KeyMinigameBomberLeaderboardVersion)
+		} else {
+			bumpGameLeaderboardVersion(ctx, st, redisclient.KeyMinigameBomberLeaderboardVersion)
 		}
 	} else {
 		mgr.recordMemBomberMatch(rec)
@@ -566,40 +566,49 @@ func (m *BomberRoomManager) recordMemBomberMatch(rec mgmodel.BomberMatchRecordIn
 }
 
 func (m *BomberRoomManager) queryMemBomberLeaderboard(params mgmodel.BomberLeaderboardQuery, viewer *CallerIdentity) mgmodel.BomberLeaderboardResponse {
+	p := params.Normalize()
 	m.memMu.RLock()
-	rows := make([]mgmodel.BomberLeaderboardEntry, 0, len(m.memLB))
-	searchLower := strings.ToLower(params.Search)
-	for _, r := range m.memLB {
+	allEligible := make([]mgmodel.BomberLeaderboardEntry, 0, len(m.memLB))
+	for key, r := range m.memLB {
 		e := r.entry
+		e.RankTier = mgmodel.ComputeRankTier(e.EloRating)
 		if e.MatchesPlayed <= 0 {
 			continue
 		}
-		if params.Filter == "member" && e.PlayerType != "user" {
+		if p.Filter == "member" && e.PlayerType != "user" {
 			continue
 		}
-		if params.Filter == "guest" && e.PlayerType != "guest" {
+		if p.Filter == "guest" && e.PlayerType != "guest" {
 			continue
 		}
-		if params.Mode == "campaign" && e.CampaignBestStage <= 0 && e.CampaignClears <= 0 {
-			continue
-		}
-		if params.Mode == "survival" && e.SurvivalBestScore <= 0 {
-			continue
-		}
-		if searchLower != "" {
-			matchName := strings.Contains(strings.ToLower(e.DisplayName), searchLower)
-			matchUser := e.Username != nil && strings.Contains(strings.ToLower(*e.Username), searchLower)
-			if !matchName && !matchUser {
+		switch p.Mode {
+		case "campaign":
+			if e.CampaignBestStage <= 0 && e.CampaignClears <= 0 {
+				continue
+			}
+		case "survival":
+			if e.SurvivalBestScore <= 0 {
+				continue
+			}
+		case "ai_battle", "online_pvp":
+			hasMode := false
+			for _, h := range m.memHistory[key] {
+				if h.Mode == p.Mode || (p.Mode == "online_pvp" && h.Mode == "online_mixed") {
+					hasMode = true
+					break
+				}
+			}
+			if !hasMode {
 				continue
 			}
 		}
-		rows = append(rows, e)
+		allEligible = append(allEligible, e)
 	}
 	m.memMu.RUnlock()
 
-	sort.Slice(rows, func(i, j int) bool {
-		a, b := rows[i], rows[j]
-		switch params.Sort {
+	sort.Slice(allEligible, func(i, j int) bool {
+		a, b := allEligible[i], allEligible[j]
+		switch p.Sort {
 		case "wins":
 			if a.Wins != b.Wins {
 				return a.Wins > b.Wins
@@ -650,25 +659,35 @@ func (m *BomberRoomManager) queryMemBomberLeaderboard(params mgmodel.BomberLeade
 	})
 
 	var myEntry *mgmodel.BomberLeaderboardEntry
-	for i := range rows {
-		rows[i].Rank = i + 1
-		if viewer != nil && rows[i].PlayerType == viewer.PlayerType && rows[i].PlayerID == viewer.PlayerID.String() {
-			cp := rows[i]
+	searchLower := strings.ToLower(p.Search)
+	rows := make([]mgmodel.BomberLeaderboardEntry, 0, len(allEligible))
+	for i := range allEligible {
+		allEligible[i].Rank = i + 1
+		if viewer != nil && allEligible[i].PlayerType == viewer.PlayerType && allEligible[i].PlayerID == viewer.PlayerID.String() {
+			cp := allEligible[i]
 			myEntry = &cp
 		}
+		if searchLower != "" {
+			matchName := strings.Contains(strings.ToLower(allEligible[i].DisplayName), searchLower)
+			matchUser := allEligible[i].Username != nil && strings.Contains(strings.ToLower(*allEligible[i].Username), searchLower)
+			if !matchName && !matchUser {
+				continue
+			}
+		}
+		rows = append(rows, allEligible[i])
 	}
 
-	pageSlice, total := paginateSlice(rows, params.Limit, params.Offset)
+	pageSlice, total := paginateSlice(rows, p.Limit, p.Offset)
 	return mgmodel.BomberLeaderboardResponse{
 		Entries: pageSlice,
 		MyEntry: myEntry,
 		Total:   total,
-		Limit:   params.Limit,
-		Offset:  params.Offset,
-		Filter:  params.Filter,
-		Mode:    params.Mode,
-		Sort:    params.Sort,
-		Search:  params.Search,
+		Limit:   p.Limit,
+		Offset:  p.Offset,
+		Filter:  p.Filter,
+		Mode:    p.Mode,
+		Sort:    p.Sort,
+		Search:  p.Search,
 	}
 }
 

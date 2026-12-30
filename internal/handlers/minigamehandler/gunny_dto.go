@@ -151,6 +151,7 @@ type GunnyGameStateDTO struct {
 	RaidTurnLimit    *int                     `json:"raidTurnLimit,omitempty"`
 	RaidTurnsUsed    *int                     `json:"raidTurnsUsed,omitempty"`
 	LastShotReplay   *gunny.ShotReplay        `json:"lastShotReplay"`
+	StatusTicks      []gunny.StatusTickEvent  `json:"statusTicks,omitempty"`
 	BossBannerAlert  *string                  `json:"bossBannerAlert"`
 	WinnerTeam       *int                     `json:"winnerTeam"`
 	WinnerActorID    *string                  `json:"winnerActorId"`
@@ -424,13 +425,23 @@ func buildGunnyGameStateDTO(rm *gunnyRoom, g *gunny.GameState, viewerActorID str
 
 	logEntries := make([]GunnyBattleLogEntryDTO, len(g.Events))
 	for i, ev := range g.Events {
+		turn := ev.Turn
+		if turn <= 0 {
+			turn = g.TurnNumber
+		}
 		logEntries[i] = GunnyBattleLogEntryDTO{
 			Seq:     ev.Seq,
-			Turn:    g.TurnNumber,
+			Turn:    turn,
 			ActorID: ev.ActorID,
 			Kind:    ev.Type,
 			Text:    ev.MessageVi,
 		}
+	}
+
+	var statusTicks []gunny.StatusTickEvent
+	if len(g.StatusTicks) > 0 {
+		statusTicks = make([]gunny.StatusTickEvent, len(g.StatusTicks))
+		copy(statusTicks, g.StatusTicks)
 	}
 
 	wirePhase := "aiming"
@@ -502,6 +513,7 @@ func buildGunnyGameStateDTO(rm *gunnyRoom, g *gunny.GameState, viewerActorID str
 		RaidTurnLimit:    raidTurnLimit,
 		RaidTurnsUsed:    raidTurnsUsed,
 		LastShotReplay:   g.LastShotReplay,
+		StatusTicks:      statusTicks,
 		BossBannerAlert:  optStringPtr(g.BossBanner),
 		WinnerTeam:       winnerTeam,
 		WinnerActorID:    optStringPtr(g.WinnerID),

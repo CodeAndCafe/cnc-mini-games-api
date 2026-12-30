@@ -98,6 +98,12 @@ const (
 
 	// KeyMinigameLudoLeaderboardVersion tracks Co Ca Ngua HD leaderboard cache epoch.
 	KeyMinigameLudoLeaderboardVersion = "cnc:v1:minigame:ludo:lb:ver"
+
+	// KeyMinigameBauCuaLeaderboardVersion tracks Bau Cua Tom Ca 3D leaderboard cache epoch.
+	KeyMinigameBauCuaLeaderboardVersion = "cnc:v1:minigame:baucua:lb:ver"
+
+	// KeyMinigameGlobalLeaderboardVersion tracks the unified Arcade Hall of Fame cache epoch.
+	KeyMinigameGlobalLeaderboardVersion = "cnc:v1:minigame:global:lb:ver"
 )
 
 // CachedUserProfile stores non-sensitive user profile and avatar fields in Valkey (never password hashes).
@@ -233,4 +239,14 @@ func KeyMinigameBomberLeaderboard(ver uint64, querySignature string) string {
 // KeyMinigameLudoLeaderboard builds the versioned cache key for Co Ca Ngua HD leaderboard queries.
 func KeyMinigameLudoLeaderboard(ver uint64, querySignature string) string {
 	return fmt.Sprintf("cnc:v1:minigame:ludo:lb:v%d:%s", ver, hashSegment(querySignature))
+}
+
+// KeyMinigameBauCuaLeaderboard builds the versioned cache key for Bau Cua Tom Ca 3D leaderboard queries.
+func KeyMinigameBauCuaLeaderboard(ver uint64, querySignature string) string {
+	return fmt.Sprintf("cnc:v1:minigame:baucua:lb:v%d:%s", ver, hashSegment(querySignature))
+}
+
+// KeyMinigameGlobalLeaderboard builds the versioned cache key for unified Arcade leaderboard queries.
+func KeyMinigameGlobalLeaderboard(ver uint64, querySignature string) string {
+	return fmt.Sprintf("cnc:v1:minigame:global:lb:v%d:%s", ver, hashSegment(querySignature))
 }

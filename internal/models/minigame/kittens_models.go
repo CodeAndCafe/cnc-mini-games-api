@@ -15,35 +15,36 @@ const (
 
 // KittensLeaderboardEntry is one ranked row returned by GET /api/minigames/kittens/leaderboard.
 type KittensLeaderboardEntry struct {
-	Rank          int     `json:"rank"`
-	PlayerType    string  `json:"playerType"` // "user" | "guest"
-	PlayerID      string  `json:"playerId"`
-	DisplayName   string  `json:"displayName"`
-	Username      *string `json:"username"`
-	AvatarURL     *string `json:"avatarUrl"`
-	AvatarSeed    *string `json:"avatarSeed"`
-	EloRating     int     `json:"eloRating"`
-	PeakElo       int     `json:"peakElo"`
-	MatchesPlayed int     `json:"matchesPlayed"`
-	Wins          int     `json:"wins"`
-	Losses        int     `json:"losses"`
-	WinRate       float64 `json:"winRate"`
-	ClassicWins   int     `json:"classicWins"`
-	ImplodingWins int     `json:"implodingWins"`
-	ChaosWins     int     `json:"chaosWins"`
-	DefusesUsed   int     `json:"defusesUsed"`
-	NopesPlayed   int     `json:"nopesPlayed"`
-	CombosPlayed  int     `json:"combosPlayed"`
-	CurrentStreak int     `json:"currentStreak"`
-	BestStreak    int     `json:"bestStreak"`
-	LastPlayedAt  *string `json:"lastPlayedAt"`
+	Rank          int      `json:"rank"`
+	PlayerType    string   `json:"playerType"` // "user" | "guest"
+	PlayerID      string   `json:"playerId"`
+	DisplayName   string   `json:"displayName"`
+	Username      *string  `json:"username"`
+	AvatarURL     *string  `json:"avatarUrl"`
+	AvatarSeed    *string  `json:"avatarSeed"`
+	EloRating     int      `json:"eloRating"`
+	PeakElo       int      `json:"peakElo"`
+	MatchesPlayed int      `json:"matchesPlayed"`
+	Wins          int      `json:"wins"`
+	Losses        int      `json:"losses"`
+	WinRate       float64  `json:"winRate"`
+	ClassicWins   int      `json:"classicWins"`
+	ImplodingWins int      `json:"implodingWins"`
+	ChaosWins     int      `json:"chaosWins"`
+	DefusesUsed   int      `json:"defusesUsed"`
+	NopesPlayed   int      `json:"nopesPlayed"`
+	CombosPlayed  int      `json:"combosPlayed"`
+	CurrentStreak int      `json:"currentStreak"`
+	BestStreak    int      `json:"bestStreak"`
+	RankTier      RankTier `json:"rankTier"`
+	LastPlayedAt  *string  `json:"lastPlayedAt"`
 }
 
 // KittensLeaderboardQuery encapsulates validated filter, mode, sort, search, and pagination params.
 type KittensLeaderboardQuery struct {
 	Filter string // "all" | "member" | "guest"
 	Mode   string // "all" | "classic" | "imploding" | "chaos"
-	Sort   string // "elo" | "wins" | "chaos_wins" | "defuses_used" | "nopes_played" | "best_streak"
+	Sort   string // "elo" | "wins" | "chaos_wins" | "defuses_used" | "nopes_played" | "combos_played" | "best_streak"
 	Search string
 	Limit  int
 	Offset int
@@ -78,6 +79,8 @@ func (q KittensLeaderboardQuery) Normalize() KittensLeaderboardQuery {
 		q.Sort = "defuses_used"
 	case "nopes_played", "nopes":
 		q.Sort = "nopes_played"
+	case "combos_played", "combos":
+		q.Sort = "combos_played"
 	case "best_streak", "streak":
 		q.Sort = "best_streak"
 	default:

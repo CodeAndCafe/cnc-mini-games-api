@@ -390,6 +390,37 @@ func bomberLeaderboardOrderClause(sortBy string) string {
 	}
 }
 
+func bomberModeFilterClause(mode string) string {
+	switch mode {
+	case "campaign":
+		return "(campaign_best_stage > 0 OR campaign_clears > 0)"
+	case "survival":
+		return "survival_best_score > 0"
+	case "ai_battle":
+		return `EXISTS (
+			SELECT 1
+			FROM minigame_bomber_match_players mp
+			JOIN minigame_bomber_matches m ON m.id = mp.match_id
+			WHERE mp.player_type = minigame_bomber_leaderboard.player_type
+			  AND mp.player_id = minigame_bomber_leaderboard.player_id
+			  AND NOT mp.is_bot
+			  AND m.mode = 'ai_battle'
+		)`
+	case "online_pvp":
+		return `EXISTS (
+			SELECT 1
+			FROM minigame_bomber_match_players mp
+			JOIN minigame_bomber_matches m ON m.id = mp.match_id
+			WHERE mp.player_type = minigame_bomber_leaderboard.player_type
+			  AND mp.player_id = minigame_bomber_leaderboard.player_id
+			  AND NOT mp.is_bot
+			  AND m.mode IN ('online_pvp', 'online_mixed')
+		)`
+	default:
+		return ""
+	}
+}
+
 func bomberLeaderboardWhereClause(params BomberLeaderboardQuery) (string, []any) {
 	conds := []string{"matches_played > 0"}
 	args := []any{}
@@ -399,15 +430,11 @@ func bomberLeaderboardWhereClause(params BomberLeaderboardQuery) (string, []any)
 	case "guest":
 		conds = append(conds, "player_type = 'guest'")
 	}
-	switch params.Mode {
-	case "campaign":
-		conds = append(conds, "(campaign_best_stage > 0 OR campaign_clears > 0)")
-	case "survival":
-		conds = append(conds, "survival_best_score > 0")
+	if modeCond := bomberModeFilterClause(params.Mode); modeCond != "" {
+		conds = append(conds, modeCond)
 	}
 	if params.Search != "" {
-		escaped := escapeLikePattern(params.Search)
-		args = append(args, "%"+escaped+"%")
+		args = append(args, escapeLikePattern(params.Search))
 		placeholder := fmt.Sprintf("$%d", len(args))
 		conds = append(conds, fmt.Sprintf("(display_name ILIKE %s ESCAPE '\\' OR username ILIKE %s ESCAPE '\\')", placeholder, placeholder))
 	}
@@ -452,6 +479,7 @@ func scanBomberLeaderboardRow(row pgx.Row, rank int) (BomberLeaderboardEntry, er
 		e.LastPlayedAt = &formatted
 	}
 	e.WinRate = computeWinRate(e.Wins, e.MatchesPlayed)
+	e.RankTier = ComputeRankTier(e.EloRating)
 	return e, nil
 }
 
@@ -539,16 +567,16 @@ func QueryMyBomberLeaderboardEntry(
 	if params.Filter == "guest" && playerType != "guest" {
 		return nil, nil
 	}
-	row := q.QueryRow(
-		ctx,
-		fmt.Sprintf(
-			`SELECT %s
-			 FROM minigame_bomber_leaderboard
-			 WHERE player_type = $1 AND player_id = $2`,
-			bomberLeaderboardSelectCols,
-		),
-		playerType, playerID,
+	mySQL := fmt.Sprintf(
+		`SELECT %s
+		 FROM minigame_bomber_leaderboard
+		 WHERE player_type = $1 AND player_id = $2`,
+		bomberLeaderboardSelectCols,
 	)
+	if modeCond := bomberModeFilterClause(params.Mode); modeCond != "" {
+		mySQL += " AND " + modeCond
+	}
+	row := q.QueryRow(ctx, mySQL, playerType, playerID)
 	entry, err := scanBomberLeaderboardRow(row, 1)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -557,12 +585,6 @@ func QueryMyBomberLeaderboardEntry(
 		return nil, apperr.FromError(err)
 	}
 	if entry.MatchesPlayed <= 0 {
-		return nil, nil
-	}
-	if params.Mode == "campaign" && entry.CampaignBestStage <= 0 && entry.CampaignClears <= 0 {
-		return nil, nil
-	}
-	if params.Mode == "survival" && entry.SurvivalBestScore <= 0 {
 		return nil, nil
 	}
 

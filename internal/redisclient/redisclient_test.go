@@ -185,6 +185,18 @@ func TestKeyBuildersClientIPAndNilFailOpen(t *testing.T) {
 	if lk := KeyMinigameLudoLeaderboard(2, "all|all|elo||20|0"); !strings.HasPrefix(lk, "cnc:v1:minigame:ludo:lb:v2:") {
 		t.Fatalf("unexpected KeyMinigameLudoLeaderboard: %q", lk)
 	}
+	if KeyMinigameBauCuaLeaderboardVersion != "cnc:v1:minigame:baucua:lb:ver" {
+		t.Fatalf("unexpected KeyMinigameBauCuaLeaderboardVersion: %q", KeyMinigameBauCuaLeaderboardVersion)
+	}
+	if bck := KeyMinigameBauCuaLeaderboard(4, "all|all|elo||20|0"); !strings.HasPrefix(bck, "cnc:v1:minigame:baucua:lb:v4:") {
+		t.Fatalf("unexpected KeyMinigameBauCuaLeaderboard: %q", bck)
+	}
+	if KeyMinigameGlobalLeaderboardVersion != "cnc:v1:minigame:global:lb:ver" {
+		t.Fatalf("unexpected KeyMinigameGlobalLeaderboardVersion: %q", KeyMinigameGlobalLeaderboardVersion)
+	}
+	if gk := KeyMinigameGlobalLeaderboard(5, "all|arcade_power|all||25|0"); !strings.HasPrefix(gk, "cnc:v1:minigame:global:lb:v5:") {
+		t.Fatalf("unexpected KeyMinigameGlobalLeaderboard: %q", gk)
+	}
 	if TTLMobileRelease != 5*time.Minute {
 		t.Fatalf("unexpected TTLMobileRelease: %v", TTLMobileRelease)
 	}

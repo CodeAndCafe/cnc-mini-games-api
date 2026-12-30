@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -112,8 +113,18 @@ func RecordCompletedGunnyMatch(ctx context.Context, pool *pgxpool.Pool, rec Gunn
 		}
 
 		winInc := 0
+		lossInc := 1
+		pvpWinInc := 0
+		bossRushClearInc := 0
 		if pl.Placement == 1 {
 			winInc = 1
+			lossInc = 0
+			if rec.Mode == "solo_pvp" || rec.Mode == "online_pvp" {
+				pvpWinInc = 1
+			}
+			if rec.PvEMode == "boss_rush" {
+				bossRushClearInc = 1
+			}
 		}
 		bossInc := 0
 		if pl.BossKilled {
@@ -123,35 +134,54 @@ func RecordCompletedGunnyMatch(ctx context.Context, pool *pgxpool.Pool, rec Gunn
 		if initialELO < 100 {
 			initialELO = 100
 		}
+		initialPeak := initialELO
+		if initialPeak < 1200 {
+			initialPeak = 1200
+		}
 
 		if _, err := tx.Exec(
 			ctx,
 			`INSERT INTO minigame_gunny_leaderboard (
 			     player_type, player_id, display_name, username, avatar_url, avatar_seed,
-			     elo_rating, games_played, wins, boss_clears,
-			     total_damage, pit_kos, best_hit, best_score, last_played_at, updated_at
+			     elo_rating, peak_elo, games_played, wins, losses, boss_clears,
+			     total_kills, pvp_wins, boss_rush_clears,
+			     total_damage, pit_kos, best_hit, best_score,
+			     current_streak, best_streak, last_played_at, updated_at
 			 ) VALUES (
 			     $1, $2, $3, $4, $5, $6,
-			     $7, 1, $8, $9,
-			     $10, $11, $12, $13, $14, NOW()
+			     $7, $8, 1, $9, $10, $11,
+			     $12, $13, $14,
+			     $15, $16, $17, $18,
+			     $9, $9, $19, NOW()
 			 )
 			 ON CONFLICT (player_type, player_id) DO UPDATE SET
 			     display_name = EXCLUDED.display_name,
 			     username = CASE WHEN EXCLUDED.username <> '' THEN EXCLUDED.username ELSE minigame_gunny_leaderboard.username END,
 			     avatar_url = CASE WHEN EXCLUDED.avatar_url <> '' THEN EXCLUDED.avatar_url ELSE minigame_gunny_leaderboard.avatar_url END,
 			     avatar_seed = CASE WHEN EXCLUDED.avatar_seed <> '' THEN EXCLUDED.avatar_seed ELSE minigame_gunny_leaderboard.avatar_seed END,
-			     elo_rating = GREATEST(100, minigame_gunny_leaderboard.elo_rating + $15),
+			     elo_rating = GREATEST(100, minigame_gunny_leaderboard.elo_rating + $20),
+			     peak_elo = GREATEST(minigame_gunny_leaderboard.peak_elo, GREATEST(100, minigame_gunny_leaderboard.elo_rating + $20)),
 			     games_played = minigame_gunny_leaderboard.games_played + 1,
 			     wins = minigame_gunny_leaderboard.wins + EXCLUDED.wins,
+			     losses = minigame_gunny_leaderboard.losses + EXCLUDED.losses,
 			     boss_clears = minigame_gunny_leaderboard.boss_clears + EXCLUDED.boss_clears,
+			     total_kills = minigame_gunny_leaderboard.total_kills + EXCLUDED.total_kills,
+			     pvp_wins = minigame_gunny_leaderboard.pvp_wins + EXCLUDED.pvp_wins,
+			     boss_rush_clears = minigame_gunny_leaderboard.boss_rush_clears + EXCLUDED.boss_rush_clears,
 			     total_damage = minigame_gunny_leaderboard.total_damage + EXCLUDED.total_damage,
 			     pit_kos = minigame_gunny_leaderboard.pit_kos + EXCLUDED.pit_kos,
 			     best_hit = GREATEST(minigame_gunny_leaderboard.best_hit, EXCLUDED.best_hit),
 			     best_score = GREATEST(minigame_gunny_leaderboard.best_score, EXCLUDED.best_score),
+			     current_streak = CASE WHEN EXCLUDED.wins > 0 THEN minigame_gunny_leaderboard.current_streak + 1 ELSE 0 END,
+			     best_streak = GREATEST(
+			         minigame_gunny_leaderboard.best_streak,
+			         CASE WHEN EXCLUDED.wins > 0 THEN minigame_gunny_leaderboard.current_streak + 1 ELSE 0 END
+			     ),
 			     last_played_at = EXCLUDED.last_played_at,
 			     updated_at = NOW()`,
 			pl.PlayerType, *pl.PlayerID, pl.DisplayName, pl.Username, pl.AvatarURL, pl.AvatarSeed,
-			initialELO, winInc, bossInc,
+			initialELO, initialPeak, winInc, lossInc, bossInc,
+			pl.Kills, pvpWinInc, bossRushClearInc,
 			int64(pl.DamageDealt), pl.PitKOs, pl.BestHit, pl.Score, rec.FinishedAt.UTC(), pl.EloDelta,
 		); err != nil {
 			return apperr.FromError(err)
@@ -164,7 +194,62 @@ func RecordCompletedGunnyMatch(ctx context.Context, pool *pgxpool.Pool, rec Gunn
 	return nil
 }
 
-func gunnyLeaderboardWhereAndOrder(params GunnyLeaderboardQuery) (whereClause string, orderClause string) {
+const gunnyLeaderboardSelectCols = `player_type, player_id, display_name, username, avatar_url, avatar_seed,
+	elo_rating, GREATEST(peak_elo, elo_rating), games_played, wins, losses, boss_clears,
+	total_kills, pvp_wins, boss_rush_clears,
+	total_damage, pit_kos, best_hit, best_score,
+	current_streak, best_streak, last_played_at`
+
+func gunnyModeExistsClause(mode string) string {
+	switch mode {
+	case "solo_pvp", "online_pvp", "boss_raid":
+		return fmt.Sprintf(`EXISTS (
+			SELECT 1
+			FROM minigame_gunny_match_players mp
+			JOIN minigame_gunny_matches m ON m.id = mp.match_id
+			WHERE mp.player_type = minigame_gunny_leaderboard.player_type
+			  AND mp.player_id = minigame_gunny_leaderboard.player_id
+			  AND NOT mp.is_bot
+			  AND m.mode = '%s'
+		)`, mode)
+	case "boss_rush", "nightmare", "chaos_mutator", "timed_raid":
+		return fmt.Sprintf(`EXISTS (
+			SELECT 1
+			FROM minigame_gunny_match_players mp
+			JOIN minigame_gunny_matches m ON m.id = mp.match_id
+			WHERE mp.player_type = minigame_gunny_leaderboard.player_type
+			  AND mp.player_id = minigame_gunny_leaderboard.player_id
+			  AND NOT mp.is_bot
+			  AND m.pve_mode = '%s'
+		)`, mode)
+	case "pvp_2v2":
+		return `EXISTS (
+			SELECT 1
+			FROM minigame_gunny_match_players mp
+			JOIN minigame_gunny_matches m ON m.id = mp.match_id
+			WHERE mp.player_type = minigame_gunny_leaderboard.player_type
+			  AND mp.player_id = minigame_gunny_leaderboard.player_id
+			  AND NOT mp.is_bot
+			  AND m.mode IN ('solo_pvp', 'online_pvp')
+			  AND m.pvp_format IN ('teams', '2v2', 'pvp_2v2')
+		)`
+	case "pvp_4p_ffa":
+		return `EXISTS (
+			SELECT 1
+			FROM minigame_gunny_match_players mp
+			JOIN minigame_gunny_matches m ON m.id = mp.match_id
+			WHERE mp.player_type = minigame_gunny_leaderboard.player_type
+			  AND mp.player_id = minigame_gunny_leaderboard.player_id
+			  AND NOT mp.is_bot
+			  AND m.mode IN ('solo_pvp', 'online_pvp')
+			  AND m.pvp_format IN ('ffa', '4p_ffa', 'pvp_4p_ffa')
+		)`
+	default:
+		return ""
+	}
+}
+
+func gunnyLeaderboardWhereAndOrder(params GunnyLeaderboardQuery, argStart int) (whereClause string, orderClause string, args []any) {
 	whereParts := []string{"games_played > 0"}
 	switch params.Filter {
 	case "member":
@@ -172,10 +257,15 @@ func gunnyLeaderboardWhereAndOrder(params GunnyLeaderboardQuery) (whereClause st
 	case "guest":
 		whereParts = append(whereParts, "player_type = 'guest'")
 	}
-	whereClause = whereParts[0]
-	for i := 1; i < len(whereParts); i++ {
-		whereClause += " AND " + whereParts[i]
+	if modeCond := gunnyModeExistsClause(params.Mode); modeCond != "" {
+		whereParts = append(whereParts, modeCond)
 	}
+	if params.Search != "" {
+		ph := fmt.Sprintf("$%d", argStart)
+		whereParts = append(whereParts, fmt.Sprintf("(display_name ILIKE %s ESCAPE '\\' OR username ILIKE %s ESCAPE '\\')", ph, ph))
+		args = append(args, escapeLikePattern(params.Search))
+	}
+	whereClause = strings.Join(whereParts, " AND ")
 
 	switch params.Sort {
 	case "wins":
@@ -186,10 +276,14 @@ func gunnyLeaderboardWhereAndOrder(params GunnyLeaderboardQuery) (whereClause st
 		orderClause = "pit_kos DESC, elo_rating DESC, player_id ASC"
 	case "best_score":
 		orderClause = "best_score DESC, elo_rating DESC, player_id ASC"
+	case "total_kills":
+		orderClause = "total_kills DESC, elo_rating DESC, player_id ASC"
+	case "best_streak":
+		orderClause = "best_streak DESC, elo_rating DESC, player_id ASC"
 	default:
 		orderClause = "elo_rating DESC, best_score DESC, player_id ASC"
 	}
-	return whereClause, orderClause
+	return whereClause, orderClause, args
 }
 
 func scanGunnyLeaderboardRow(row pgx.Row, rank int) (GunnyLeaderboardEntry, error) {
@@ -203,8 +297,10 @@ func scanGunnyLeaderboardRow(row pgx.Row, rank int) (GunnyLeaderboardEntry, erro
 	)
 	err := row.Scan(
 		&e.PlayerType, &pid, &e.DisplayName, &username, &avatarURL, &avatarSeed,
-		&e.EloRating, &e.GamesPlayed, &e.Wins, &e.BossClears,
-		&e.TotalDamage, &e.PitKOs, &e.BestHit, &e.BestScore, &lastPlayed,
+		&e.EloRating, &e.PeakElo, &e.GamesPlayed, &e.Wins, &e.Losses, &e.BossClears,
+		&e.TotalKills, &e.PvPWins, &e.BossRushClears,
+		&e.TotalDamage, &e.PitKOs, &e.BestHit, &e.BestScore,
+		&e.CurrentStreak, &e.BestStreak, &lastPlayed,
 	)
 	if err != nil {
 		return GunnyLeaderboardEntry{}, err
@@ -228,10 +324,11 @@ func scanGunnyLeaderboardRow(row pgx.Row, rank int) (GunnyLeaderboardEntry, erro
 		e.LastPlayedAt = &formatted
 	}
 	e.WinRate = computeWinRate(e.Wins, e.GamesPlayed)
+	e.RankTier = ComputeRankTier(e.EloRating)
 	return e, nil
 }
 
-// QueryGunnyLeaderboard returns a paginated, filtered, sorted Gunny leaderboard page.
+// QueryGunnyLeaderboard returns a paginated, filtered, mode-scoped, searchable Gunny leaderboard page.
 func QueryGunnyLeaderboard(ctx context.Context, q base.DBTX, rawParams GunnyLeaderboardQuery) (GunnyLeaderboardPage, *apperr.AppError) {
 	params := rawParams.Normalize()
 	page := GunnyLeaderboardPage{
@@ -239,16 +336,19 @@ func QueryGunnyLeaderboard(ctx context.Context, q base.DBTX, rawParams GunnyLead
 		Limit:   params.Limit,
 		Offset:  params.Offset,
 		Filter:  params.Filter,
+		Mode:    params.Mode,
 		Sort:    params.Sort,
+		Search:  params.Search,
 	}
 	if q == nil {
 		return page, nil
 	}
 
-	whereClause, orderClause := gunnyLeaderboardWhereAndOrder(params)
+	whereCount, _, countArgs := gunnyLeaderboardWhereAndOrder(params, 1)
 	if err := q.QueryRow(
 		ctx,
-		"SELECT COUNT(*) FROM minigame_gunny_leaderboard WHERE "+whereClause,
+		"SELECT COUNT(*) FROM minigame_gunny_leaderboard WHERE "+whereCount,
+		countArgs...,
 	).Scan(&page.Total); err != nil {
 		return page, apperr.FromError(err)
 	}
@@ -256,17 +356,17 @@ func QueryGunnyLeaderboard(ctx context.Context, q base.DBTX, rawParams GunnyLead
 		return page, nil
 	}
 
+	whereList, orderClause, filterArgs := gunnyLeaderboardWhereAndOrder(params, 3)
+	queryArgs := append([]any{params.Limit, params.Offset}, filterArgs...)
 	sql := fmt.Sprintf(
-		`SELECT player_type, player_id, display_name, username, avatar_url, avatar_seed,
-		        elo_rating, games_played, wins, boss_clears,
-		        total_damage, pit_kos, best_hit, best_score, last_played_at
+		`SELECT %s
 		 FROM minigame_gunny_leaderboard
 		 WHERE %s
 		 ORDER BY %s
 		 LIMIT $1 OFFSET $2`,
-		whereClause, orderClause,
+		gunnyLeaderboardSelectCols, whereList, orderClause,
 	)
-	rows, err := q.Query(ctx, sql, params.Limit, params.Offset)
+	rows, err := q.Query(ctx, sql, queryArgs...)
 	if err != nil {
 		return page, apperr.FromError(err)
 	}
@@ -287,7 +387,8 @@ func QueryGunnyLeaderboard(ctx context.Context, q base.DBTX, rawParams GunnyLead
 	return page, nil
 }
 
-// QueryMyGunnyLeaderboardEntry fetches the viewer's own Gunny leaderboard entry and exact rank.
+// QueryMyGunnyLeaderboardEntry fetches the viewer's own Gunny leaderboard entry and exact rank
+// unscoped by search text under params.
 func QueryMyGunnyLeaderboardEntry(
 	ctx context.Context,
 	q base.DBTX,
@@ -305,15 +406,16 @@ func QueryMyGunnyLeaderboardEntry(
 	if params.Filter == "guest" && playerType != "guest" {
 		return nil, nil
 	}
-	row := q.QueryRow(
-		ctx,
-		`SELECT player_type, player_id, display_name, username, avatar_url, avatar_seed,
-		        elo_rating, games_played, wins, boss_clears,
-		        total_damage, pit_kos, best_hit, best_score, last_played_at
+	mySQL := fmt.Sprintf(
+		`SELECT %s
 		 FROM minigame_gunny_leaderboard
 		 WHERE player_type = $1 AND player_id = $2`,
-		playerType, playerID,
+		gunnyLeaderboardSelectCols,
 	)
+	if modeCond := gunnyModeExistsClause(params.Mode); modeCond != "" {
+		mySQL += " AND " + modeCond
+	}
+	row := q.QueryRow(ctx, mySQL, playerType, playerID)
 	entry, err := scanGunnyLeaderboardRow(row, 1)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -325,7 +427,9 @@ func QueryMyGunnyLeaderboardEntry(
 		return nil, nil
 	}
 
-	whereClause, _ := gunnyLeaderboardWhereAndOrder(params)
+	rankParams := params
+	rankParams.Search = ""
+	whereClause, _, _ := gunnyLeaderboardWhereAndOrder(rankParams, 4)
 	var rankCond string
 	var args []any
 	switch params.Sort {
@@ -341,6 +445,12 @@ func QueryMyGunnyLeaderboardEntry(
 	case "best_score":
 		rankCond = "(best_score > $1 OR (best_score = $1 AND elo_rating > $2) OR (best_score = $1 AND elo_rating = $2 AND player_id < $3))"
 		args = []any{entry.BestScore, entry.EloRating, playerID}
+	case "total_kills":
+		rankCond = "(total_kills > $1 OR (total_kills = $1 AND elo_rating > $2) OR (total_kills = $1 AND elo_rating = $2 AND player_id < $3))"
+		args = []any{entry.TotalKills, entry.EloRating, playerID}
+	case "best_streak":
+		rankCond = "(best_streak > $1 OR (best_streak = $1 AND elo_rating > $2) OR (best_streak = $1 AND elo_rating = $2 AND player_id < $3))"
+		args = []any{entry.BestStreak, entry.EloRating, playerID}
 	default:
 		rankCond = "(elo_rating > $1 OR (elo_rating = $1 AND best_score > $2) OR (elo_rating = $1 AND best_score = $2 AND player_id < $3))"
 		args = []any{entry.EloRating, entry.BestScore, playerID}

@@ -30,6 +30,13 @@ func RegisterJSONRoutes(mux *http.ServeMux, st *state.AppState) {
 		claimGuestSession(w, r, st)
 	})
 
+	mux.HandleFunc("GET /api/minigames/leaderboard", func(w http.ResponseWriter, r *http.Request) {
+		getArcadeLeaderboard(w, r, st)
+	})
+	mux.HandleFunc("GET /api/minigames/profile/ranks", func(w http.ResponseWriter, r *http.Request) {
+		getArcadeProfileRanks(w, r, st)
+	})
+
 	mux.HandleFunc("GET /api/minigames/monopoly/rooms", func(w http.ResponseWriter, r *http.Request) {
 		listRooms(w, r, st)
 	})
@@ -73,6 +80,7 @@ func RegisterJSONRoutes(mux *http.ServeMux, st *state.AppState) {
 	registerKittensJSONRoutes(mux, st)
 	registerBomberJSONRoutes(mux, st)
 	registerLudoJSONRoutes(mux, st)
+	registerBauCuaJSONRoutes(mux, st)
 }
 
 // RegisterSSERoutes mounts uncompressed Mini Game SSE stream routes on sseMux.
@@ -93,6 +101,7 @@ func RegisterSSERoutes(mux *http.ServeMux, st *state.AppState) {
 		streamBomberRoom(w, r, st)
 	})
 	registerLudoSSERoute(mux, st)
+	registerBauCuaSSERoute(mux, st)
 }
 
 func requireCallerIdentity(w http.ResponseWriter, r *http.Request, st *state.AppState) (*CallerIdentity, bool) {

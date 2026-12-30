@@ -321,8 +321,8 @@ func persistCompletedLudoMatchIfNeeded(ctx context.Context, st *state.AppState, 
 	if st != nil && st.DB != nil {
 		if recErr := mgmodel.RecordCompletedLudoMatch(ctx, st.DB, rec); recErr != nil {
 			slog.Warn("Failed to persist completed Ludo match", "matchId", rec.MatchID, "error", recErr.Message)
-		} else if st.Redis != nil {
-			redisclient.BumpVersion(ctx, st.Redis, redisclient.KeyMinigameLudoLeaderboardVersion)
+		} else {
+			bumpGameLeaderboardVersion(ctx, st, redisclient.KeyMinigameLudoLeaderboardVersion)
 		}
 	} else {
 		mgr.recordMemLudoMatch(rec)
@@ -394,6 +394,11 @@ func (m *LudoRoomManager) recordMemLudoMatch(rec mgmodel.LudoMatchRecordInput) {
 			if e.CurrentStreak > e.BestStreak {
 				e.BestStreak = e.CurrentStreak
 			}
+			if rec.Mode == "turbo_arcade" {
+				e.TurboArcadeWins++
+			} else {
+				e.ClassicVNWins++
+			}
 		} else {
 			e.Losses++
 			e.CurrentStreak = 0
@@ -443,6 +448,7 @@ func (m *LudoRoomManager) queryMemLudoLeaderboard(params mgmodel.LudoLeaderboard
 	allRows := make([]mgmodel.LudoLeaderboardEntry, 0, len(m.memLB))
 	for key, r := range m.memLB {
 		e := r.entry
+		e.RankTier = mgmodel.ComputeRankTier(e.EloRating)
 		if e.MatchesPlayed <= 0 {
 			continue
 		}
@@ -610,6 +616,8 @@ func (m *LudoRoomManager) claimMemLudoGuestToUser(guestID uuid.UUID, reg CallerI
 	u.Losses += g.Losses
 	u.TotalCaptures += g.TotalCaptures
 	u.TotalHorsesFinished += g.TotalHorsesFinished
+	u.ClassicVNWins += g.ClassicVNWins
+	u.TurboArcadeWins += g.TurboArcadeWins
 	if g.BestScore > u.BestScore {
 		u.BestScore = g.BestScore
 	}

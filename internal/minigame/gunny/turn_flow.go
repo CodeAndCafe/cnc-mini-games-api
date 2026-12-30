@@ -42,10 +42,23 @@ func (g *GameState) StepAI() (bool, error) {
 	}
 }
 
+func (g *GameState) attachStatusTicks(ticks []StatusTickEvent) {
+	if len(ticks) == 0 {
+		return
+	}
+	g.StatusTicks = ticks
+	if g.LastShotReplay != nil {
+		g.LastShotReplay.StatusTicks = append(g.LastShotReplay.StatusTicks, ticks...)
+	}
+}
+
 func (g *GameState) advanceTurn() {
+	g.StatusTicks = nil
 	if g.checkVictory() {
 		return
 	}
+	var ticks []StatusTickEvent
+	defer func() { g.attachStatusTicks(ticks) }()
 	ms := GetMapSpec(g.MapID)
 
 	for guard := 0; guard < 24; guard++ {
@@ -117,13 +130,27 @@ func (g *GameState) advanceTurn() {
 			if burn <= 0 {
 				burn = 95
 			}
+			actualDmg := 0
 			if active.HP > 1 {
+				before := active.HP
 				active.HP = maxInt(1, active.HP-burn)
+				actualDmg = before - active.HP
 			}
 			active.Status.BurnTurns--
+			g.StatusTickSeq++
+			ticks = append(ticks, StatusTickEvent{
+				Seq:         g.StatusTickSeq,
+				Turn:        g.TurnNumber,
+				ActorID:     active.ID,
+				DisplayName: active.DisplayName,
+				Kind:        "burn",
+				Damage:      actualDmg,
+				NewHP:       active.HP,
+				LabelVi:     fmt.Sprintf("Thiêu Đốt (-%d HP)", actualDmg),
+			})
 			g.pushEvent("info", active.ID,
-				fmt.Sprintf("%s chịu -%d HP sát thương Thiêu Đốt!", active.DisplayName, burn),
-				fmt.Sprintf("%s took -%d Burn damage!", active.DisplayName, burn))
+				fmt.Sprintf("%s chịu -%d HP sát thương Thiêu Đốt!", active.DisplayName, actualDmg),
+				fmt.Sprintf("%s took -%d Burn damage!", active.DisplayName, actualDmg))
 		}
 
 		// Decrement cooldowns and timed buffs.
@@ -147,6 +174,17 @@ func (g *GameState) advanceTurn() {
 		if active.Status.FrozenTurns > 0 {
 			active.Status.FrozenTurns--
 			active.Delay += CalcBaseDelay(active.Agility, active.Attack) + 300
+			g.StatusTickSeq++
+			ticks = append(ticks, StatusTickEvent{
+				Seq:         g.StatusTickSeq,
+				Turn:        g.TurnNumber,
+				ActorID:     active.ID,
+				DisplayName: active.DisplayName,
+				Kind:        "frozen_skip",
+				Damage:      0,
+				NewHP:       active.HP,
+				LabelVi:     "Đóng Băng - Mất Lượt!",
+			})
 			g.pushEvent("info", active.ID,
 				fmt.Sprintf("%s đang bị Đóng Băng và mất lượt!", active.DisplayName),
 				fmt.Sprintf("%s is Frozen and skips turn!", active.DisplayName))

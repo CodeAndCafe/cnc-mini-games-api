@@ -15,29 +15,30 @@ const (
 
 // BomberLeaderboardEntry is one ranked row returned by GET /api/minigames/bomber/leaderboard.
 type BomberLeaderboardEntry struct {
-	Rank              int     `json:"rank"`
-	PlayerType        string  `json:"playerType"` // "user" | "guest"
-	PlayerID          string  `json:"playerId"`
-	DisplayName       string  `json:"displayName"`
-	Username          *string `json:"username"`
-	AvatarURL         *string `json:"avatarUrl"`
-	AvatarSeed        *string `json:"avatarSeed"`
-	EloRating         int     `json:"eloRating"`
-	PeakElo           int     `json:"peakElo"`
-	MatchesPlayed     int     `json:"matchesPlayed"`
-	Wins              int     `json:"wins"`
-	Losses            int     `json:"losses"`
-	WinRate           float64 `json:"winRate"`
-	CampaignBestStage int     `json:"campaignBestStage"`
-	CampaignClears    int     `json:"campaignClears"`
-	SurvivalBestScore int     `json:"survivalBestScore"`
-	BestScore         int     `json:"bestScore"`
-	TotalKills        int     `json:"totalKills"`
-	BossKills         int     `json:"bossKills"`
-	EasterEggsTotal   int     `json:"easterEggsTotal"`
-	CurrentStreak     int     `json:"currentStreak"`
-	BestStreak        int     `json:"bestStreak"`
-	LastPlayedAt      *string `json:"lastPlayedAt"`
+	Rank              int      `json:"rank"`
+	PlayerType        string   `json:"playerType"` // "user" | "guest"
+	PlayerID          string   `json:"playerId"`
+	DisplayName       string   `json:"displayName"`
+	Username          *string  `json:"username"`
+	AvatarURL         *string  `json:"avatarUrl"`
+	AvatarSeed        *string  `json:"avatarSeed"`
+	EloRating         int      `json:"eloRating"`
+	PeakElo           int      `json:"peakElo"`
+	MatchesPlayed     int      `json:"matchesPlayed"`
+	Wins              int      `json:"wins"`
+	Losses            int      `json:"losses"`
+	WinRate           float64  `json:"winRate"`
+	CampaignBestStage int      `json:"campaignBestStage"`
+	CampaignClears    int      `json:"campaignClears"`
+	SurvivalBestScore int      `json:"survivalBestScore"`
+	BestScore         int      `json:"bestScore"`
+	TotalKills        int      `json:"totalKills"`
+	BossKills         int      `json:"bossKills"`
+	EasterEggsTotal   int      `json:"easterEggsTotal"`
+	CurrentStreak     int      `json:"currentStreak"`
+	BestStreak        int      `json:"bestStreak"`
+	RankTier          RankTier `json:"rankTier"`
+	LastPlayedAt      *string  `json:"lastPlayedAt"`
 }
 
 // BomberLeaderboardQuery encapsulates validated filter, mode, sort, search, and pagination params.

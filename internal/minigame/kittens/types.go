@@ -1,6 +1,6 @@
 // Package kittens implements the pure, deterministic server-authoritative game engine
 // for Exploding Kittens Studio-HD (Meo No Dai Chien HD) supporting Classic, Imploding,
-// and Streaking & Chaos Pro modes for 2 to 5 players.
+// and Streaking & Chaos Pro modes for 2 to 10 players (Party Pack x2 deck for 6..10).
 package kittens
 
 import "errors"
@@ -159,7 +159,8 @@ const (
 
 const (
 	MinPlayers          = 2
-	MaxPlayers          = 5
+	MaxPlayers          = 10
+	PartyPackThreshold  = 6
 	InitialSafeDeal     = 7
 	DefaultNopeWindowMs = 4000
 	DefaultTurnTimeout  = 20

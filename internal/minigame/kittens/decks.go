@@ -66,9 +66,28 @@ type deckEntry struct {
 	count int
 }
 
-// BuildSafeBaseDeck returns the non-hazard, non-defuse deck for the chosen mode.
+// DeckScaleForPlayers returns 2 (Party Pack x2 deck) for 6..10 players and 1 for 2..5 players.
+func DeckScaleForPlayers(numPlayers int) int {
+	if numPlayers >= PartyPackThreshold {
+		return 2
+	}
+	return 1
+}
+
+// IsPartyPackDeck reports whether numPlayers uses the 2x Party Pack deck.
+func IsPartyPackDeck(numPlayers int) bool {
+	return numPlayers >= PartyPackThreshold
+}
+
+// BuildSafeBaseDeck returns the standard 1x non-hazard, non-defuse deck for the chosen mode.
 // Classic = 46 cards, Imploding = 65 cards, Chaos = 78 cards.
 func BuildSafeBaseDeck(mode Mode) []Card {
+	return BuildSafeBaseDeckForPlayers(mode, MinPlayers)
+}
+
+// BuildSafeBaseDeckForPlayers returns the non-hazard, non-defuse deck scaled 1x for 2..5 players
+// (46/65/78) and 2x Party Pack for 6..10 players (92/130/156) with unique deterministic card IDs.
+func BuildSafeBaseDeckForPlayers(mode Mode, numPlayers int) []Card {
 	entries := []deckEntry{
 		{CodeNope, 5},
 		{CodeAttack, 4},
@@ -94,7 +113,7 @@ func BuildSafeBaseDeck(mode Mode) []Card {
 	}
 
 	if mode == ModeChaos {
-		// Chaos adds +1 Nope (total 6) plus Streaking & Chaos Pro action/passive cards.
+		// Chaos adds +1 Nope (total 6 in 1x, 12 in 2x) plus Streaking & Chaos Pro cards.
 		entries[0].count = 6
 		entries = append(entries,
 			deckEntry{CodeSuperSkip, 2},
@@ -106,30 +125,33 @@ func BuildSafeBaseDeck(mode Mode) []Card {
 		)
 	}
 
-	cards := make([]Card, 0, 80)
+	scale := DeckScaleForPlayers(numPlayers)
+	cards := make([]Card, 0, 80*scale)
 	for _, e := range entries {
-		for i := 1; i <= e.count; i++ {
+		totalCopies := e.count * scale
+		for i := 1; i <= totalCopies; i++ {
 			cards = append(cards, MakeCard(e.code, i))
 		}
 	}
 	return cards
 }
 
-// TotalDefuseCount returns the exact number of Defuse cards in the match (4 for 2P, 6 for 3P..5P).
+// TotalDefuseCount returns the exact number of Defuse cards in the match:
+// 2P -> 4, 3..5P -> 6, 6..10P (Party Pack) -> numPlayers + 2 (1 per player + 2 spare in draw pile).
 func TotalDefuseCount(numPlayers int) int {
 	if numPlayers <= 2 {
 		return 4
 	}
-	extra := 6 - numPlayers
-	if extra < 1 {
-		extra = 1
+	if numPlayers < PartyPackThreshold {
+		return 6
 	}
-	return numPlayers + extra
+	return numPlayers + 2
 }
 
 // BuildHazardCards returns the exact Exploding Kitten and Imploding Kitten cards for mode + player count.
+// In Chaos Party Pack (6..10P), 2 Streaking Kittens exist so N+1 EK + 1 IK guarantees >= N lethal hazards.
 func BuildHazardCards(mode Mode, numPlayers int) []Card {
-	hazards := make([]Card, 0, numPlayers+1)
+	hazards := make([]Card, 0, numPlayers+2)
 	switch mode {
 	case ModeImploding:
 		ekCount := numPlayers - 2
@@ -143,7 +165,11 @@ func BuildHazardCards(mode Mode, numPlayers int) []Card {
 		ik.FaceUp = false
 		hazards = append(hazards, ik)
 	case ModeChaos:
-		for i := 1; i <= numPlayers; i++ {
+		ekCount := numPlayers
+		if IsPartyPackDeck(numPlayers) {
+			ekCount = numPlayers + 1
+		}
+		for i := 1; i <= ekCount; i++ {
 			hazards = append(hazards, MakeCard(CodeExplodingKitten, i))
 		}
 		ik := MakeCard(CodeImplodingKitten, 1)
@@ -163,7 +189,7 @@ func BuildHazardCards(mode Mode, numPlayers int) []Card {
 
 // ExpectedDeckSize returns the exact conserved card count for a given mode and player count.
 func ExpectedDeckSize(mode Mode, numPlayers int) int {
-	return len(BuildSafeBaseDeck(mode)) + TotalDefuseCount(numPlayers) + len(BuildHazardCards(mode, numPlayers))
+	return len(BuildSafeBaseDeckForPlayers(mode, numPlayers)) + TotalDefuseCount(numPlayers) + len(BuildHazardCards(mode, numPlayers))
 }
 
 // ShuffleCards performs an unbiased Fisher-Yates shuffle using rng.

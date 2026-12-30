@@ -28,6 +28,11 @@ var kittensBotNames = []string{
 	"Mèo Gỡ Bom Pro",
 	"Mèo Taco Chiến Thuật",
 	"Pháp Sư Mèo Đen",
+	"Mèo Đạo Tặc",
+	"Mèo Mập Ú",
+	"Mèo Ma Quái",
+	"Mèo Đế Vương",
+	"Mèo Bão Táp",
 }
 
 type kittensRoom struct {
@@ -481,7 +486,7 @@ func persistCompletedKittensMatchIfNeeded(ctx context.Context, st *state.AppStat
 			return
 		}
 		rm.MatchPersisted = true
-		redisclient.BumpVersion(ctx, st.Redis, redisclient.KeyMinigameKittensLeaderboardVersion)
+		bumpGameLeaderboardVersion(ctx, st, redisclient.KeyMinigameKittensLeaderboardVersion)
 		return
 	}
 	mgr.recordMemKittensMatch(rec)
@@ -511,6 +516,9 @@ func (m *KittensRoomManager) claimMemKittensGuestToUser(guestID uuid.UUID, reg C
 		merged = gRow.entry.MatchesPlayed
 		if uRow, hasU := m.memLB[uKey]; hasU {
 			uRow.entry.EloRating = weightedMergeELO(uRow.entry.EloRating, uRow.entry.MatchesPlayed, gRow.entry.EloRating, gRow.entry.MatchesPlayed, kittens.MinELO)
+			if gRow.entry.PeakElo > uRow.entry.PeakElo {
+				uRow.entry.PeakElo = gRow.entry.PeakElo
+			}
 			if uRow.entry.EloRating > uRow.entry.PeakElo {
 				uRow.entry.PeakElo = uRow.entry.EloRating
 			}
@@ -644,22 +652,30 @@ func (m *KittensRoomManager) queryMemKittensLeaderboard(params mgmodel.KittensLe
 
 	m.memMu.RLock()
 	allEligible := make([]mgmodel.KittensLeaderboardEntry, 0, len(m.memLB))
-	for _, r := range m.memLB {
+	for key, r := range m.memLB {
 		e := r.entry
+		e.RankTier = mgmodel.ComputeRankTier(e.EloRating)
 		if p.Filter == "member" && e.PlayerType != "user" {
 			continue
 		}
 		if p.Filter == "guest" && e.PlayerType != "guest" {
 			continue
 		}
-		if p.Mode == "classic" && e.ClassicWins <= 0 {
-			continue
-		}
-		if p.Mode == "imploding" && e.ImplodingWins <= 0 {
-			continue
-		}
-		if p.Mode == "chaos" && e.ChaosWins <= 0 {
-			continue
+		if p.Mode == "classic" || p.Mode == "imploding" || p.Mode == "chaos" {
+			hasMode := (p.Mode == "classic" && e.ClassicWins > 0) ||
+				(p.Mode == "imploding" && e.ImplodingWins > 0) ||
+				(p.Mode == "chaos" && e.ChaosWins > 0)
+			if !hasMode {
+				for _, h := range m.memHistory[key] {
+					if h.Mode == p.Mode {
+						hasMode = true
+						break
+					}
+				}
+			}
+			if !hasMode {
+				continue
+			}
 		}
 		allEligible = append(allEligible, e)
 	}
@@ -683,6 +699,10 @@ func (m *KittensRoomManager) queryMemKittensLeaderboard(params mgmodel.KittensLe
 		case "nopes_played":
 			if a.NopesPlayed != b.NopesPlayed {
 				return a.NopesPlayed > b.NopesPlayed
+			}
+		case "combos_played":
+			if a.CombosPlayed != b.CombosPlayed {
+				return a.CombosPlayed > b.CombosPlayed
 			}
 		case "best_streak":
 			if a.BestStreak != b.BestStreak {

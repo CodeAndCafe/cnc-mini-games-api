@@ -15,25 +15,28 @@ const (
 
 // LudoLeaderboardEntry is one ranked row returned by GET /api/minigames/ludo/leaderboard.
 type LudoLeaderboardEntry struct {
-	Rank                int     `json:"rank"`
-	PlayerType          string  `json:"playerType"` // "user" | "guest"
-	PlayerID            string  `json:"playerId"`
-	DisplayName         string  `json:"displayName"`
-	Username            *string `json:"username"`
-	AvatarURL           *string `json:"avatarUrl"`
-	AvatarSeed          *string `json:"avatarSeed"`
-	EloRating           int     `json:"eloRating"`
-	PeakElo             int     `json:"peakElo"`
-	MatchesPlayed       int     `json:"matchesPlayed"`
-	Wins                int     `json:"wins"`
-	Losses              int     `json:"losses"`
-	WinRate             float64 `json:"winRate"`
-	TotalCaptures       int     `json:"totalCaptures"`
-	TotalHorsesFinished int     `json:"totalHorsesFinished"`
-	BestScore           int     `json:"bestScore"`
-	CurrentStreak       int     `json:"currentStreak"`
-	BestStreak          int     `json:"bestStreak"`
-	LastPlayedAt        *string `json:"lastPlayedAt"`
+	Rank                int      `json:"rank"`
+	PlayerType          string   `json:"playerType"` // "user" | "guest"
+	PlayerID            string   `json:"playerId"`
+	DisplayName         string   `json:"displayName"`
+	Username            *string  `json:"username"`
+	AvatarURL           *string  `json:"avatarUrl"`
+	AvatarSeed          *string  `json:"avatarSeed"`
+	EloRating           int      `json:"eloRating"`
+	PeakElo             int      `json:"peakElo"`
+	MatchesPlayed       int      `json:"matchesPlayed"`
+	Wins                int      `json:"wins"`
+	Losses              int      `json:"losses"`
+	WinRate             float64  `json:"winRate"`
+	TotalCaptures       int      `json:"totalCaptures"`
+	TotalHorsesFinished int      `json:"totalHorsesFinished"`
+	ClassicVNWins       int      `json:"classicVnWins"`
+	TurboArcadeWins     int      `json:"turboArcadeWins"`
+	BestScore           int      `json:"bestScore"`
+	CurrentStreak       int      `json:"currentStreak"`
+	BestStreak          int      `json:"bestStreak"`
+	RankTier            RankTier `json:"rankTier"`
+	LastPlayedAt        *string  `json:"lastPlayedAt"`
 }
 
 // LudoLeaderboardQuery encapsulates validated filter, mode, sort, search, and pagination params.

@@ -154,13 +154,62 @@ func livingTeamPlayers(g *GameState, team int) []int {
 	return out
 }
 
-func applyDirectBossDamage(g *GameState, boss *ActorState, target *ActorState, rawDmg int, reason string) int {
+func collectSortedHits(hitMap map[string]*HitResult) []HitResult {
+	if len(hitMap) == 0 {
+		return nil
+	}
+	hits := make([]HitResult, 0, len(hitMap))
+	for _, h := range hitMap {
+		hits = append(hits, *h)
+	}
+	sort.Slice(hits, func(i, j int) bool {
+		return hits[i].TargetID < hits[j].TargetID
+	})
+	return hits
+}
+
+func collectTargetIDs(hits []HitResult) []string {
+	if len(hits) == 0 {
+		return nil
+	}
+	ids := make([]string, len(hits))
+	for i, h := range hits {
+		ids[i] = h.TargetID
+	}
+	return ids
+}
+
+func applyDirectBossDamageHit(
+	g *GameState,
+	boss *ActorState,
+	target *ActorState,
+	rawDmg int,
+	reason string,
+	sourceLabelVi string,
+) HitResult {
+	res := HitResult{
+		TargetID:      target.ID,
+		NewHP:         target.HP,
+		NewX:          target.X,
+		NewY:          target.Y,
+		Reason:        reason,
+		SourceLabelVi: sourceLabelVi,
+	}
 	if !target.Alive {
-		return 0
+		return res
 	}
 	if reason != "shatter" && reason != "wipe" && target.Status.FrozenTurns > 0 {
 		target.Status.FrozenTurns = 0
-		return 0
+		res.Thawed = true
+		res.Damage = 0
+		res.Reason = "thaw"
+		if sourceLabelVi != "" {
+			res.SourceLabelVi = sourceLabelVi + " (Phá Băng 0 ST)"
+		} else {
+			res.SourceLabelVi = "Phá Băng (0 ST)"
+		}
+		res.NewHP = target.HP
+		return res
 	}
 	if g != nil && g.HasMutator(MutatorGlassCannon) && reason != "wipe" {
 		rawDmg = int(math.Round(float64(rawDmg) * 1.35))
@@ -170,6 +219,7 @@ func applyDirectBossDamage(g *GameState, boss *ActorState, target *ActorState, r
 	}
 	target.HP -= rawDmg
 	target.Status.StealthTurns = 0
+	res.Damage = rawDmg
 	if target.HP <= 0 {
 		target.HP = 0
 		target.Alive = false
@@ -183,6 +233,7 @@ func applyDirectBossDamage(g *GameState, boss *ActorState, target *ActorState, r
 		if boss != nil {
 			boss.Kills++
 		}
+		res.Killed = true
 	} else {
 		gain := (rawDmg*2/5 + 5) / 2
 		if g != nil && g.HasMutator(MutatorOverchargeDander) {
@@ -190,7 +241,12 @@ func applyDirectBossDamage(g *GameState, boss *ActorState, target *ActorState, r
 		}
 		target.Dander = minInt(MaxDander, target.Dander+gain)
 	}
-	return rawDmg
+	res.NewHP = target.HP
+	return res
+}
+
+func applyDirectBossDamage(g *GameState, boss *ActorState, target *ActorState, rawDmg int, reason string) int {
+	return applyDirectBossDamageHit(g, boss, target, rawDmg, reason, "").Damage
 }
 
 // fireBossProjectiles runs N wind-compensated aimed boss ballistic shots and returns ProjectileReplays.
@@ -388,32 +444,44 @@ func ExecuteBossTurn(g *GameState, bossIdx int) {
 		}
 	}
 	if len(nearTargets) > 0 && boss.BossRageState != "charging" {
-		slamDmg := scaleBossSkillDamage(g, boss, 460)
-		tids := make([]string, 0, len(nearTargets))
-		for _, pi := range nearTargets {
-			applyDirectBossDamage(g, boss, &g.Actors[pi], slamDmg, "proximity")
-			tids = append(tids, g.Actors[pi].ID)
+		proxBase := spec.ProximityDamage
+		if proxBase <= 0 {
+			proxBase = 460
 		}
+		slamDmg := scaleBossSkillDamage(g, boss, proxBase)
+		hitMap := make(map[string]*HitResult, len(nearTargets))
+		for _, pi := range nearTargets {
+			hr := applyDirectBossDamageHit(g, boss, &g.Actors[pi], slamDmg, "proximity_slam", "Trừng Phạt Cận Chiến")
+			cp := hr
+			hitMap[hr.TargetID] = &cp
+		}
+		targetHits := collectSortedHits(hitMap)
 		replay.BossEvents = append(replay.BossEvents, BossEvent{
-			Kind:      "proximity_slam",
-			Label:     fmt.Sprintf("%s trừng phạt cận chiến (-%d HP)!", boss.DisplayName, slamDmg),
-			X:         intPtr(boss.X),
-			Y:         intPtr(boss.Y),
-			Radius:    intPtr(spec.ProximityRange),
-			Damage:    intPtr(slamDmg),
-			Intensity: "heavy",
-			SfxCue:    "boss_quake_heavy",
-			TargetIDs: tids,
+			Kind:              "proximity_slam",
+			Label:             fmt.Sprintf("%s trừng phạt cận chiến (-%d HP)!", boss.DisplayName, slamDmg),
+			X:                 intPtr(boss.X),
+			Y:                 intPtr(boss.Y),
+			Radius:            intPtr(spec.ProximityRange),
+			Damage:            intPtr(slamDmg),
+			Intensity:         "heavy",
+			SfxCue:            "boss_quake_heavy",
+			TargetIDs:         collectTargetIDs(targetHits),
+			Reason:            "proximity_slam",
+			MechanicSummaryVi: fmt.Sprintf("Đứng quá gần %s (<%dpx) nên bị quét cận chiến (-%d HP)!", boss.DisplayName, spec.ProximityRange, slamDmg),
+			TargetHits:        targetHits,
 		})
 		g.pushEvent("boss", boss.ID,
-			fmt.Sprintf("%s vung đòn cận chiến trừng phạt!", boss.DisplayName),
-			fmt.Sprintf("%s unleashed a proximity punish slam!", boss.DisplayName))
+			fmt.Sprintf("%s vung đòn cận chiến trừng phạt (-%d HP)!", boss.DisplayName, slamDmg),
+			fmt.Sprintf("%s unleashed a proximity punish slam (-%d HP)!", boss.DisplayName, slamDmg))
 		g.LastShotReplay = replay
 		boss.Delay += effectiveBossDelay(g, spec, boss)
 		return
 	}
 
 	// 4. Execute Boss-specific phase cycle.
+	// Preserve cycle alignment: Rage Check turns resolve charging/interrupted state and must NOT
+	// increment BossPhaseTurn (otherwise Step 0 skills are skipped on the following cycle).
+	wasRageCheck := boss.BossRageState == "charging" || boss.BossRageState == "interrupted"
 	switch boss.BossID {
 	case BossAntQueen:
 		runAntQueenCycle(g, bossIdx, spec, players, replay)
@@ -429,7 +497,9 @@ func ExecuteBossTurn(g *GameState, bossIdx int) {
 
 	// Re-fetch pointer after cycle in case spawnMinions reallocated g.Actors.
 	boss = &g.Actors[bossIdx]
-	boss.BossPhaseTurn++
+	if !wasRageCheck {
+		boss.BossPhaseTurn++
+	}
 	boss.Delay += effectiveBossDelay(g, spec, boss)
 	g.LastShotReplay = replay
 }
@@ -493,20 +563,20 @@ func ExecuteMinionTurn(g *GameState, minionIdx int) {
 
 	if m.MinionKind == "bombling" && dist <= 120 {
 		detDmg := m.BaseDamage
-		if detDmg < 280 {
-			detDmg = 280
+		if detDmg < 240 {
+			detDmg = 240
 		}
 		hitMap := make(map[string]*HitResult)
 		dug := g.Terrain.DigCrater(m.X, m.Y, 38)
 		if dug {
 			g.Craters = append(g.Craters, CraterRecord{X: m.X, Y: m.Y, Radius: 38})
 		}
-		tids := make([]string, 0)
 		for _, pi := range players {
 			p := &g.Actors[pi]
 			if math.Hypot(float64(p.X-m.X), float64(p.Y-m.Y)) <= 135 {
-				applyDirectBossDamage(g, m, p, detDmg, "bombling")
-				tids = append(tids, p.ID)
+				hr := applyDirectBossDamageHit(g, m, p, detDmg, "bombling_explode", "Bom Cảm Tử Phát Nổ")
+				cp := hr
+				hitMap[hr.TargetID] = &cp
 			}
 		}
 		m.HP = 0
@@ -515,13 +585,7 @@ func ExecuteMinionTurn(g *GameState, minionIdx int) {
 		if dug {
 			SettleActorsAfterBlast(g, m, hitMap)
 		}
-		detHits := make([]HitResult, 0, len(hitMap))
-		for _, h := range hitMap {
-			detHits = append(detHits, *h)
-		}
-		sort.Slice(detHits, func(i, j int) bool {
-			return detHits[i].TargetID < detHits[j].TargetID
-		})
+		detHits := collectSortedHits(hitMap)
 		mx, my := m.X, m.Y
 		if dug || len(detHits) > 0 {
 			replay.Projectiles = append(replay.Projectiles, ProjectileReplay{
@@ -540,16 +604,22 @@ func ExecuteMinionTurn(g *GameState, minionIdx int) {
 			})
 		}
 		replay.BossEvents = append(replay.BossEvents, BossEvent{
-			Kind:      "bombling_explode",
-			Label:     fmt.Sprintf("Bom Cảm Tử phát nổ (-%d HP)!", detDmg),
-			X:         intPtr(mx),
-			Y:         intPtr(my),
-			Radius:    intPtr(135),
-			Damage:    intPtr(detDmg),
-			Intensity: "heavy",
-			SfxCue:    "meteor_crash",
-			TargetIDs: tids,
+			Kind:              "bombling_explode",
+			Label:             fmt.Sprintf("Bom Cảm Tử phát nổ (-%d HP)!", detDmg),
+			X:                 intPtr(mx),
+			Y:                 intPtr(my),
+			Radius:            intPtr(135),
+			Damage:            intPtr(detDmg),
+			Intensity:         "heavy",
+			SfxCue:            "meteor_crash",
+			TargetIDs:         collectTargetIDs(detHits),
+			Reason:            "bombling_explode",
+			MechanicSummaryVi: fmt.Sprintf("Bom Cảm Tử tiếp cận và tự phát nổ gây -%d HP (phá hố 38px)!", detDmg),
+			TargetHits:        detHits,
 		})
+		g.pushEvent("boss", m.ID,
+			fmt.Sprintf("Bom Cảm Tử phát nổ (-%d HP)!", detDmg),
+			fmt.Sprintf("Bombling detonated (-%d HP)!", detDmg))
 		g.LastShotReplay = replay
 		m.Delay += 900
 		return
@@ -557,16 +627,23 @@ func ExecuteMinionTurn(g *GameState, minionIdx int) {
 
 	if dist <= 95 {
 		dmg := m.BaseDamage
-		applyDirectBossDamage(g, m, target, dmg, "minion")
+		hr := applyDirectBossDamageHit(g, m, target, dmg, "minion_melee", fmt.Sprintf("Cận Chiến %s", m.DisplayName))
 		replay.BossEvents = append(replay.BossEvents, BossEvent{
-			Kind:      "proximity_slam",
-			Label:     fmt.Sprintf("%s tấn công %s (-%d HP)!", m.DisplayName, target.DisplayName, dmg),
-			X:         intPtr(target.X),
-			Y:         intPtr(target.Y),
-			Damage:    intPtr(dmg),
-			Intensity: "normal",
-			TargetIDs: []string{target.ID},
+			Kind:              "minion_melee",
+			Label:             fmt.Sprintf("%s cận chiến %s (-%d HP)!", m.DisplayName, target.DisplayName, hr.Damage),
+			X:                 intPtr(target.X),
+			Y:                 intPtr(target.Y),
+			Damage:            intPtr(hr.Damage),
+			Intensity:         "normal",
+			SfxCue:            "boss_quake_heavy",
+			TargetIDs:         []string{target.ID},
+			Reason:            "minion_melee",
+			MechanicSummaryVi: fmt.Sprintf("%s áp sát tấn công %s gây -%d HP!", m.DisplayName, target.DisplayName, hr.Damage),
+			TargetHits:        []HitResult{hr},
 		})
+		g.pushEvent("boss", m.ID,
+			fmt.Sprintf("%s tấn công cận chiến %s (-%d HP)!", m.DisplayName, target.DisplayName, hr.Damage),
+			fmt.Sprintf("%s melee attacked %s (-%d HP)!", m.DisplayName, target.DisplayName, hr.Damage))
 		g.LastShotReplay = replay
 		m.Delay += 900
 		return

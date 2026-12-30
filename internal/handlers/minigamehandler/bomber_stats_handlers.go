@@ -371,9 +371,7 @@ func completeBomberRun(w http.ResponseWriter, r *http.Request, st *state.AppStat
 			recErr.WriteResponse(w)
 			return
 		}
-		if st.Redis != nil {
-			redisclient.BumpVersion(r.Context(), st.Redis, redisclient.KeyMinigameBomberLeaderboardVersion)
-		}
+		bumpGameLeaderboardVersion(r.Context(), st, redisclient.KeyMinigameBomberLeaderboardVersion)
 		if me, err := mgmodel.QueryMyBomberLeaderboardEntry(r.Context(), st.DB, mgmodel.BomberLeaderboardQuery{}, ident.PlayerType, ident.PlayerID); err == nil {
 			lbEntry = me
 		}

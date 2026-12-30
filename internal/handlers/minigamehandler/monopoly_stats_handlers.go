@@ -37,7 +37,9 @@ func getLeaderboard(w http.ResponseWriter, r *http.Request, st *state.AppState) 
 	params := mgmodel.LeaderboardQuery{
 		Filter:   r.URL.Query().Get("filter"),
 		RuleMode: r.URL.Query().Get("ruleMode"),
+		Mode:     r.URL.Query().Get("mode"),
 		Sort:     r.URL.Query().Get("sort"),
+		Search:   r.URL.Query().Get("search"),
 		Limit:    parseIntQueryParam(r, "limit", mgmodel.DefaultLeaderboardSize),
 		Offset:   parseIntQueryParam(r, "offset", 0),
 	}.Normalize()
@@ -80,7 +82,9 @@ func getLeaderboard(w http.ResponseWriter, r *http.Request, st *state.AppState) 
 		Offset:   page.Offset,
 		Filter:   page.Filter,
 		RuleMode: page.RuleMode,
+		Mode:     page.Mode,
 		Sort:     page.Sort,
+		Search:   page.Search,
 		MyEntry:  myEntry,
 	})
 }

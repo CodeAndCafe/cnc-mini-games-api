@@ -482,7 +482,7 @@ func persistCompletedUnoMatchIfNeeded(ctx context.Context, st *state.AppState, m
 			return
 		}
 		rm.MatchPersisted = true
-		redisclient.BumpVersion(ctx, st.Redis, redisclient.KeyMinigameUnoLeaderboardVersion)
+		bumpGameLeaderboardVersion(ctx, st, redisclient.KeyMinigameUnoLeaderboardVersion)
 		return
 	}
 	mgr.recordMemUnoMatch(rec)
@@ -512,6 +512,9 @@ func (m *UnoRoomManager) claimMemUnoGuestToUser(guestID uuid.UUID, reg CallerIde
 		merged = gRow.entry.MatchesPlayed
 		if uRow, hasU := m.memLB[uKey]; hasU {
 			uRow.entry.EloRating = weightedMergeELO(uRow.entry.EloRating, uRow.entry.MatchesPlayed, gRow.entry.EloRating, gRow.entry.MatchesPlayed, uno.MinELO)
+			if gRow.entry.PeakElo > uRow.entry.PeakElo {
+				uRow.entry.PeakElo = gRow.entry.PeakElo
+			}
 			if uRow.entry.EloRating > uRow.entry.PeakElo {
 				uRow.entry.PeakElo = uRow.entry.EloRating
 			}
@@ -654,22 +657,30 @@ func (m *UnoRoomManager) queryMemUnoLeaderboard(params mgmodel.UnoLeaderboardQue
 
 	m.memMu.RLock()
 	allEligible := make([]mgmodel.UnoLeaderboardEntry, 0, len(m.memLB))
-	for _, r := range m.memLB {
+	for key, r := range m.memLB {
 		e := r.entry
+		e.RankTier = mgmodel.ComputeRankTier(e.EloRating)
 		if p.Filter == "member" && e.PlayerType != "user" {
 			continue
 		}
 		if p.Filter == "guest" && e.PlayerType != "guest" {
 			continue
 		}
-		if p.Mode == "classic" && e.ClassicWins <= 0 {
-			continue
-		}
-		if p.Mode == "party" && e.PartyWins <= 0 {
-			continue
-		}
-		if p.Mode == "no_mercy" && e.NoMercyWins <= 0 {
-			continue
+		if p.Mode == "classic" || p.Mode == "party" || p.Mode == "no_mercy" {
+			hasMode := (p.Mode == "classic" && e.ClassicWins > 0) ||
+				(p.Mode == "party" && e.PartyWins > 0) ||
+				(p.Mode == "no_mercy" && e.NoMercyWins > 0)
+			if !hasMode {
+				for _, h := range m.memHistory[key] {
+					if h.Mode == p.Mode {
+						hasMode = true
+						break
+					}
+				}
+			}
+			if !hasMode {
+				continue
+			}
 		}
 		allEligible = append(allEligible, e)
 	}
@@ -689,6 +700,10 @@ func (m *UnoRoomManager) queryMemUnoLeaderboard(params mgmodel.UnoLeaderboardQue
 		case "uno_catches":
 			if a.UnoCatches != b.UnoCatches {
 				return a.UnoCatches > b.UnoCatches
+			}
+		case "mercy_kos":
+			if a.MercyKOs != b.MercyKOs {
+				return a.MercyKOs > b.MercyKOs
 			}
 		case "best_round_score":
 			if a.BestRoundScore != b.BestRoundScore {

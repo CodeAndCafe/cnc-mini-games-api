@@ -103,6 +103,18 @@ func bumpAllLeaderboardVersions(ctx context.Context, st *state.AppState) {
 	redisclient.BumpVersion(ctx, st.Redis, redisclient.KeyMinigameKittensLeaderboardVersion)
 	redisclient.BumpVersion(ctx, st.Redis, redisclient.KeyMinigameBomberLeaderboardVersion)
 	redisclient.BumpVersion(ctx, st.Redis, redisclient.KeyMinigameLudoLeaderboardVersion)
+	redisclient.BumpVersion(ctx, st.Redis, redisclient.KeyMinigameBauCuaLeaderboardVersion)
+	redisclient.BumpVersion(ctx, st.Redis, redisclient.KeyMinigameGlobalLeaderboardVersion)
+}
+
+func bumpGameLeaderboardVersion(ctx context.Context, st *state.AppState, gameVersionKey string) {
+	if st == nil || st.Redis == nil {
+		return
+	}
+	if gameVersionKey != "" {
+		redisclient.BumpVersion(ctx, st.Redis, gameVersionKey)
+	}
+	redisclient.BumpVersion(ctx, st.Redis, redisclient.KeyMinigameGlobalLeaderboardVersion)
 }
 
 // weightedMergeELO merges guest and user ELO ratings weighted by games played,

@@ -352,20 +352,27 @@ type TrajectoryPoint struct {
 	T float64 `json:"t"`
 }
 
-// HitResult describes the effect of a single projectile explosion on one actor.
+// HitResult describes the effect of a single projectile explosion or direct boss skill on one actor.
 type HitResult struct {
-	TargetID string `json:"targetId"`
-	Damage   int    `json:"damage"`
-	IsCrit   bool   `json:"isCrit"`
-	Thawed   bool   `json:"thawed,omitempty"`
-	Froze    bool   `json:"froze,omitempty"`
-	Burned   bool   `json:"burned,omitempty"`
-	Sealed   bool   `json:"sealed,omitempty"`
-	Killed   bool   `json:"killed,omitempty"`
-	AbyssKO  bool   `json:"abyssKo,omitempty"`
-	NewHP    int    `json:"newHp"`
-	NewX     int    `json:"newX"`
-	NewY     int    `json:"newY"`
+	TargetID        string `json:"targetId"`
+	Damage          int    `json:"damage"`
+	IsCrit          bool   `json:"isCrit"`
+	Thawed          bool   `json:"thawed,omitempty"`
+	Froze           bool   `json:"froze,omitempty"`
+	Burned          bool   `json:"burned,omitempty"`
+	Sealed          bool   `json:"sealed,omitempty"`
+	Killed          bool   `json:"killed,omitempty"`
+	AbyssKO         bool   `json:"abyssKo,omitempty"`
+	NewHP           int    `json:"newHp"`
+	NewX            int    `json:"newX"`
+	NewY            int    `json:"newY"`
+	Reason          string `json:"reason,omitempty"`
+	SourceLabelVi   string `json:"sourceLabelVi,omitempty"`
+	ShieldAbsorbed  int    `json:"shieldAbsorbed,omitempty"`
+	ShieldBroken    bool   `json:"shieldBroken,omitempty"`
+	WeakPointHit    bool   `json:"weakPointHit,omitempty"`
+	StaggerAdded    int    `json:"staggerAdded,omitempty"`
+	RageInterrupted bool   `json:"rageInterrupted,omitempty"`
 }
 
 // ProjectileImpact records where a projectile terminated and every entity hit.
@@ -390,19 +397,35 @@ type ProjectileReplay struct {
 
 // BossEvent describes a special PvE boss script action emitted during a boss turn.
 type BossEvent struct {
-	Kind      string   `json:"kind"`
-	Label     string   `json:"label"`
-	X         *int     `json:"x,omitempty"`
-	Y         *int     `json:"y,omitempty"`
-	TargetX   *int     `json:"targetX,omitempty"`
-	TargetY   *int     `json:"targetY,omitempty"`
-	Radius    *int     `json:"radius,omitempty"`
-	Width     *int     `json:"width,omitempty"`
-	Phase     *int     `json:"phase,omitempty"`
-	Damage    *int     `json:"damage,omitempty"`
-	Intensity string   `json:"intensity,omitempty"` // "normal" | "heavy" | "ultimate"
-	SfxCue    string   `json:"sfxCue,omitempty"`
-	TargetIDs []string `json:"targetIds,omitempty"`
+	Kind              string      `json:"kind"`
+	Label             string      `json:"label"`
+	X                 *int        `json:"x,omitempty"`
+	Y                 *int        `json:"y,omitempty"`
+	TargetX           *int        `json:"targetX,omitempty"`
+	TargetY           *int        `json:"targetY,omitempty"`
+	Radius            *int        `json:"radius,omitempty"`
+	Width             *int        `json:"width,omitempty"`
+	Phase             *int        `json:"phase,omitempty"`
+	Damage            *int        `json:"damage,omitempty"`
+	Intensity         string      `json:"intensity,omitempty"` // "normal" | "heavy" | "ultimate"
+	SfxCue            string      `json:"sfxCue,omitempty"`
+	TargetIDs         []string    `json:"targetIds,omitempty"`
+	HazardKind        string      `json:"hazardKind,omitempty"`
+	Reason            string      `json:"reason,omitempty"`
+	MechanicSummaryVi string      `json:"mechanicSummaryVi,omitempty"`
+	TargetHits        []HitResult `json:"targetHits,omitempty"`
+}
+
+// StatusTickEvent records a start-of-turn Burn DoT or Frozen turn skip for exact HUD/VFX telemetry.
+type StatusTickEvent struct {
+	Seq         int64  `json:"seq"`
+	Turn        int    `json:"turn"`
+	ActorID     string `json:"actorId"`
+	DisplayName string `json:"displayName"`
+	Kind        string `json:"kind"` // "burn" | "frozen_skip"
+	Damage      int    `json:"damage,omitempty"`
+	NewHP       int    `json:"newHp"`
+	LabelVi     string `json:"labelVi"`
 }
 
 // ShotReplay matches Section 5.3 of GUNNY_MASTER_SPEC.md verbatim.
@@ -421,11 +444,13 @@ type ShotReplay struct {
 	WindBefore  float64            `json:"windBefore"`
 	Projectiles []ProjectileReplay `json:"projectiles"`
 	BossEvents  []BossEvent        `json:"bossEvents,omitempty"`
+	StatusTicks []StatusTickEvent  `json:"statusTicks,omitempty"`
 }
 
 // GameEvent is a concise bilingual match feed item.
 type GameEvent struct {
 	Seq       int64  `json:"seq"`
+	Turn      int    `json:"turn"`
 	Type      string `json:"type"`
 	ActorID   string `json:"actorId,omitempty"`
 	MessageVi string `json:"messageVi"`
@@ -559,6 +584,8 @@ type GameState struct {
 	RaidTurnLimit    int               `json:"raidTurnLimit,omitempty"`
 	RaidTurnsUsed    int               `json:"raidTurnsUsed,omitempty"`
 	LastShotReplay   *ShotReplay       `json:"lastShotReplay"`
+	StatusTicks      []StatusTickEvent `json:"statusTicks,omitempty"`
+	StatusTickSeq    int64             `json:"-"`
 	ReplaySeq        int64             `json:"-"`
 	Events           []GameEvent       `json:"events"`
 	EventSeq         int64             `json:"-"`

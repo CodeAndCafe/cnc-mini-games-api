@@ -239,8 +239,13 @@ func NewGame(cfg NewGameConfig) (*GameState, error) {
 
 func (g *GameState) pushEvent(kind, actorID, msgVi, msgEn string) {
 	g.EventSeq++
+	turn := g.TurnNumber
+	if turn < 1 {
+		turn = 1
+	}
 	g.Events = append(g.Events, GameEvent{
 		Seq:       g.EventSeq,
+		Turn:      turn,
 		Type:      kind,
 		ActorID:   actorID,
 		MessageVi: msgVi,
@@ -315,6 +320,7 @@ func (g *GameState) applyMove(actorIdx int, act ActionPayload) error {
 
 	actor.Facing = dir
 	g.LastShotReplay = nil
+	g.StatusTicks = nil
 	// 1 step = STEP_X (2px) = 2 Energy (exact 1 Energy/px, fixing BaseGunnyII Bug #1!).
 	for s := 0; s < steps; s++ {
 		if actor.Energy < StepX {
@@ -561,6 +567,23 @@ func (g *GameState) executeFire(actorIdx int, act ActionPayload) error {
 					hr := ApplyHitDamage(g, actor, a, tot, baseDmg, crit, isFrost, powFrost, powBurn, weakHit)
 					cp := hr
 					hitMap[a.ID] = &cp
+					if hr.ShieldBroken && a.Kind == ActorKindBoss {
+						replay.BossEvents = append(replay.BossEvents, BossEvent{
+							Kind:              "shield_break",
+							Label:             fmt.Sprintf("VỠ KHIÊN! %s mất lớp giáp bảo vệ!", a.DisplayName),
+							X:                 intPtr(a.X),
+							Y:                 intPtr(a.Y),
+							Damage:            intPtr(hr.ShieldAbsorbed),
+							Intensity:         "heavy",
+							SfxCue:            "rage_break",
+							Reason:            "shield_break",
+							MechanicSummaryVi: fmt.Sprintf("%s đã phá vỡ hoàn toàn khiên của %s!", actor.DisplayName, a.DisplayName),
+							TargetIDs:         []string{a.ID},
+						})
+						g.pushEvent("boss", a.ID,
+							fmt.Sprintf("VỠ KHIÊN! %s đã phá vỡ giáp bảo vệ của %s!", actor.DisplayName, a.DisplayName),
+							fmt.Sprintf("SHIELD BROKEN! %s shattered %s's shield!", actor.DisplayName, a.DisplayName))
+					}
 				}
 
 				// Post-blast gravity settling & instant Abyss Pit-KO check!

@@ -305,6 +305,7 @@ func claimUnoGuestInTx(
 			     )::numeric / GREATEST(minigame_uno_leaderboard.matches_played + EXCLUDED.matches_played, 1))::int),
 			     peak_elo = GREATEST(
 			         minigame_uno_leaderboard.peak_elo,
+			         EXCLUDED.peak_elo,
 			         ROUND((
 			             minigame_uno_leaderboard.elo_rating * GREATEST(minigame_uno_leaderboard.matches_played, 1) +
 			             EXCLUDED.elo_rating * GREATEST(EXCLUDED.matches_played, 1)
@@ -353,6 +354,23 @@ func escapeLikePattern(s string) string {
 	return "%" + r.Replace(s) + "%"
 }
 
+func unoModeFilterClause(mode string) string {
+	switch mode {
+	case "classic", "party", "no_mercy":
+		winCol := mode + "_wins"
+		return fmt.Sprintf(`(%s > 0 OR EXISTS (
+			SELECT 1
+			FROM minigame_uno_match_players mp
+			JOIN minigame_uno_matches m ON m.id = mp.match_id
+			WHERE mp.player_type = minigame_uno_leaderboard.player_type
+			  AND mp.player_id = minigame_uno_leaderboard.player_id
+			  AND m.mode = '%s'
+		))`, winCol, mode)
+	default:
+		return ""
+	}
+}
+
 func unoLeaderboardWhereAndOrder(params UnoLeaderboardQuery, argStart int) (whereClause string, orderClause string, args []any) {
 	whereParts := []string{"matches_played > 0"}
 	switch params.Filter {
@@ -361,13 +379,8 @@ func unoLeaderboardWhereAndOrder(params UnoLeaderboardQuery, argStart int) (wher
 	case "guest":
 		whereParts = append(whereParts, "player_type = 'guest'")
 	}
-	switch params.Mode {
-	case "classic":
-		whereParts = append(whereParts, "classic_wins > 0")
-	case "party":
-		whereParts = append(whereParts, "party_wins > 0")
-	case "no_mercy":
-		whereParts = append(whereParts, "no_mercy_wins > 0")
+	if modeCond := unoModeFilterClause(params.Mode); modeCond != "" {
+		whereParts = append(whereParts, modeCond)
 	}
 	if params.Search != "" {
 		whereParts = append(whereParts, fmt.Sprintf("(display_name ILIKE $%d ESCAPE '\\' OR username ILIKE $%d ESCAPE '\\')", argStart, argStart))
@@ -382,6 +395,8 @@ func unoLeaderboardWhereAndOrder(params UnoLeaderboardQuery, argStart int) (wher
 		orderClause = "no_mercy_wins DESC, elo_rating DESC, player_id ASC"
 	case "uno_catches":
 		orderClause = "uno_catches DESC, elo_rating DESC, player_id ASC"
+	case "mercy_kos":
+		orderClause = "mercy_kos DESC, elo_rating DESC, player_id ASC"
 	case "best_round_score":
 		orderClause = "best_round_score DESC, elo_rating DESC, player_id ASC"
 	case "best_streak":
@@ -430,6 +445,7 @@ func scanUnoLeaderboardRow(row pgx.Row, rank int) (UnoLeaderboardEntry, error) {
 		e.LastPlayedAt = &formatted
 	}
 	e.WinRate = computeWinRate(e.Wins, e.MatchesPlayed)
+	e.RankTier = ComputeRankTier(e.EloRating)
 	return e, nil
 }
 
@@ -515,17 +531,17 @@ func QueryMyUnoLeaderboardEntry(
 		return nil, nil
 	}
 
-	row := q.QueryRow(
-		ctx,
-		`SELECT player_type, player_id, display_name, username, avatar_seed, avatar_url,
+	mySQL := `SELECT player_type, player_id, display_name, username, avatar_seed, avatar_url,
 		        elo_rating, peak_elo, matches_played, wins, losses,
 		        classic_wins, party_wins, no_mercy_wins,
 		        uno_catches, mercy_kos, best_round_score, total_points,
 		        current_streak, best_streak, last_played_at
 		 FROM minigame_uno_leaderboard
-		 WHERE player_type = $1 AND player_id = $2`,
-		playerType, playerID,
-	)
+		 WHERE player_type = $1 AND player_id = $2`
+	if modeCond := unoModeFilterClause(params.Mode); modeCond != "" {
+		mySQL += " AND " + modeCond
+	}
+	row := q.QueryRow(ctx, mySQL, playerType, playerID)
 	entry, err := scanUnoLeaderboardRow(row, 1)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -534,15 +550,6 @@ func QueryMyUnoLeaderboardEntry(
 		return nil, apperr.FromError(err)
 	}
 	if entry.MatchesPlayed <= 0 {
-		return nil, nil
-	}
-	if params.Mode == "classic" && entry.ClassicWins <= 0 {
-		return nil, nil
-	}
-	if params.Mode == "party" && entry.PartyWins <= 0 {
-		return nil, nil
-	}
-	if params.Mode == "no_mercy" && entry.NoMercyWins <= 0 {
 		return nil, nil
 	}
 
@@ -563,6 +570,9 @@ func QueryMyUnoLeaderboardEntry(
 	case "uno_catches":
 		rankCond = "(uno_catches > $1 OR (uno_catches = $1 AND elo_rating > $2) OR (uno_catches = $1 AND elo_rating = $2 AND player_id < $3))"
 		args = []any{entry.UnoCatches, entry.EloRating, playerID}
+	case "mercy_kos":
+		rankCond = "(mercy_kos > $1 OR (mercy_kos = $1 AND elo_rating > $2) OR (mercy_kos = $1 AND elo_rating = $2 AND player_id < $3))"
+		args = []any{entry.MercyKOs, entry.EloRating, playerID}
 	case "best_round_score":
 		rankCond = "(best_round_score > $1 OR (best_round_score = $1 AND elo_rating > $2) OR (best_round_score = $1 AND elo_rating = $2 AND player_id < $3))"
 		args = []any{entry.BestRoundScore, entry.EloRating, playerID}

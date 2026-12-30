@@ -62,6 +62,8 @@ type ProjectedGameState struct {
 	TurnTimeoutSec     int                     `json:"turnTimeoutSec"`
 	NopeWindowMs       int                     `json:"nopeWindowMs"`
 	TotalDeckSize      int                     `json:"totalDeckSize"`
+	DeckScale          int                     `json:"deckScale"`
+	IsPartyPack        bool                    `json:"isPartyPack"`
 	Phase              Phase                   `json:"phase"`
 	TurnNumber         int                     `json:"turnNumber"`
 	Direction          int                     `json:"direction"`
@@ -341,6 +343,8 @@ func (g *GameState) ProjectForViewer(viewerActorID string) *ProjectedGameState {
 		TurnTimeoutSec:     g.TurnTimeoutSec,
 		NopeWindowMs:       g.NopeWindowMs,
 		TotalDeckSize:      g.TotalDeckSize,
+		DeckScale:          DeckScaleForPlayers(len(g.Players)),
+		IsPartyPack:        IsPartyPackDeck(len(g.Players)),
 		Phase:              g.Phase,
 		TurnNumber:         g.TurnNumber,
 		Direction:          g.Direction,

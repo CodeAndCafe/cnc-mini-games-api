@@ -1,6 +1,9 @@
 package gunny
 
-import "math"
+import (
+	"fmt"
+	"math"
+)
 
 // CalcBaseDelay implements the exact BaseGunnyII CTB delay formula:
 // baseDelay = 1600 - floor(1200 * agility / (agility + 1200)) + floor(attack / 10).
@@ -134,12 +137,16 @@ func ApplyHitDamage(
 	if isFrostBall {
 		if target.Kind == ActorKindBoss && target.BossRageState == "charging" {
 			target.BossRageDamageTaken += 400
+			res.StaggerAdded = 400
+			res.Reason = "frost_stagger"
+			res.SourceLabelVi = "Đạn Băng Phá Nộ"
 			thresh := target.BossRageThreshold
 			if thresh <= 0 {
-				thresh = 750
+				thresh = 650
 			}
 			if target.BossRageDamageTaken >= thresh {
 				target.BossRageState = "interrupted"
+				res.RageInterrupted = true
 			}
 			target.Status.StealthTurns = 0
 			res.NewHP = target.HP
@@ -148,6 +155,8 @@ func ApplyHitDamage(
 		if target.Status.FrozenTurns > 0 {
 			target.Status.FrozenTurns = 0
 			res.Thawed = true
+			res.Reason = "thaw"
+			res.SourceLabelVi = "Giải Đóng Băng"
 		} else {
 			freezeTurns := 2
 			if target.Kind == ActorKindBoss {
@@ -155,6 +164,8 @@ func ApplyHitDamage(
 			}
 			target.Status.FrozenTurns = freezeTurns
 			res.Froze = true
+			res.Reason = "frost"
+			res.SourceLabelVi = "Đạn Băng"
 		}
 		target.Status.StealthTurns = 0
 		res.NewHP = target.HP
@@ -166,6 +177,8 @@ func ApplyHitDamage(
 		target.Status.FrozenTurns = 0
 		res.Thawed = true
 		res.Damage = 0
+		res.Reason = "thaw"
+		res.SourceLabelVi = "Phá Băng (0 ST)"
 		res.NewHP = target.HP
 		return res
 	}
@@ -184,6 +197,7 @@ func ApplyHitDamage(
 		totalDmg = int(math.Round(float64(totalDmg) * 1.6))
 		isCrit = true
 		staggerMult = 2
+		res.WeakPointHit = true
 	}
 
 	// Friendly / self-fire clamp: cannot self-KO via damage (only Abyss Pit-KO kills).
@@ -196,9 +210,15 @@ func ApplyHitDamage(
 	hpDmg := totalDmg
 	if target.Kind == ActorKindBoss && target.BossShieldHP > 0 && hpDmg > 0 {
 		if target.BossShieldHP >= hpDmg {
+			res.ShieldAbsorbed = hpDmg
 			target.BossShieldHP -= hpDmg
 			hpDmg = 0
+			if target.BossShieldHP == 0 {
+				res.ShieldBroken = true
+			}
 		} else {
+			res.ShieldAbsorbed = target.BossShieldHP
+			res.ShieldBroken = true
 			hpDmg -= target.BossShieldHP
 			target.BossShieldHP = 0
 		}
@@ -213,6 +233,22 @@ func ApplyHitDamage(
 
 	res.Damage = totalDmg
 	res.IsCrit = isCrit
+	if attacker != nil {
+		switch attacker.Kind {
+		case ActorKindBoss:
+			res.Reason = "boss_projectile"
+			res.SourceLabelVi = fmt.Sprintf("Đạn %s", attacker.DisplayName)
+		case ActorKindMinion:
+			res.Reason = "minion_projectile"
+			res.SourceLabelVi = attacker.DisplayName
+		default:
+			res.Reason = "weapon_shot"
+			res.SourceLabelVi = GetWeapon(attacker.WeaponID).NameVi
+		}
+	}
+	if res.WeakPointHit {
+		res.Reason = "weak_point"
+	}
 
 	if attacker != nil && attacker.Team != target.Team && totalDmg > 0 {
 		attacker.DamageDealt += totalDmg
@@ -221,15 +257,18 @@ func ApplyHitDamage(
 		}
 	}
 
-	// Charging Boss stagger threshold check (scaled by party size & mode, base 750).
+	// Charging Boss stagger threshold check (scaled by party size & mode, base 650).
 	if target.Kind == ActorKindBoss && target.BossRageState == "charging" && totalDmg > 0 {
-		target.BossRageDamageTaken += totalDmg * staggerMult
+		stagger := totalDmg * staggerMult
+		target.BossRageDamageTaken += stagger
+		res.StaggerAdded += stagger
 		thresh := target.BossRageThreshold
 		if thresh <= 0 {
-			thresh = 750
+			thresh = 650
 		}
 		if target.BossRageDamageTaken >= thresh {
 			target.BossRageState = "interrupted"
+			res.RageInterrupted = true
 		}
 	}
 
@@ -261,12 +300,14 @@ func ApplyHitDamage(
 		if applyPowFrost {
 			if target.Kind == ActorKindBoss && target.BossRageState == "charging" {
 				target.BossRageDamageTaken += 400
+				res.StaggerAdded += 400
 				thresh := target.BossRageThreshold
 				if thresh <= 0 {
-					thresh = 750
+					thresh = 650
 				}
 				if target.BossRageDamageTaken >= thresh {
 					target.BossRageState = "interrupted"
+					res.RageInterrupted = true
 				}
 			} else {
 				target.Status.FrozenTurns = 1
@@ -319,15 +360,21 @@ func SettleActorsAfterBlast(g *GameState, attacker *ActorState, hitsByTarget map
 				h.NewHP = 0
 				h.NewX = a.X
 				h.NewY = AbyssY
+				h.Reason = "abyss"
+				if h.SourceLabelVi == "" {
+					h.SourceLabelVi = "Đào Hố Rơi Vực"
+				}
 			} else {
 				hitsByTarget[a.ID] = &HitResult{
-					TargetID: a.ID,
-					Damage:   0,
-					Killed:   true,
-					AbyssKO:  true,
-					NewHP:    0,
-					NewX:     a.X,
-					NewY:     AbyssY,
+					TargetID:      a.ID,
+					Damage:        0,
+					Killed:        true,
+					AbyssKO:       true,
+					NewHP:         0,
+					NewX:          a.X,
+					NewY:          AbyssY,
+					Reason:        "abyss",
+					SourceLabelVi: "Đào Hố Rơi Vực",
 				}
 			}
 			continue

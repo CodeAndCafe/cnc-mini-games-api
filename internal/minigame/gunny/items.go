@@ -62,6 +62,7 @@ func ApplyUseItem(g *GameState, actor *ActorState, itemID ItemID) error {
 
 	// Deduct energy, charges, and accumulate delay
 	g.LastShotReplay = nil
+	g.StatusTicks = nil
 	actor.Energy -= spec.EnergyCost
 	g.TurnMods.ItemDelayAdded += spec.DelayCost
 	g.TurnMods.UsedItems = append(g.TurnMods.UsedItems, itemID)
@@ -173,6 +174,7 @@ func ApplyTogglePow(g *GameState, actor *ActorState) error {
 	if g.TurnMods.IsPow {
 		g.TurnMods.IsPow = false
 		g.LastShotReplay = nil
+		g.StatusTicks = nil
 		return nil
 	}
 	if actor.Dander < MaxDander {
@@ -182,6 +184,7 @@ func ApplyTogglePow(g *GameState, actor *ActorState) error {
 		return ErrInvalidAction
 	}
 	g.LastShotReplay = nil
+	g.StatusTicks = nil
 	g.TurnMods.IsPow = true
 	w := GetWeapon(actor.WeaponID)
 	g.pushEvent("item", actor.ID,

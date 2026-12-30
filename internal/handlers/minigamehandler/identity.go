@@ -22,10 +22,11 @@ import (
 )
 
 const (
-	guestCookieName   = "cnc_mg_guest"
-	guestTokenHeader  = "X-Guest-Token"
-	guestCookieMaxAge = 30 * 24 * 60 * 60 // 30 days
-	maxImageURLChars  = 2048
+	guestCookieName       = "cnc_mg_guest"
+	guestTokenHeader      = "X-Guest-Token"
+	guestTokenHeaderAlias = "X-Minigame-Guest-Token"
+	guestCookieMaxAge     = 30 * 24 * 60 * 60 // 30 days
+	maxImageURLChars      = 2048
 )
 
 // CallerIdentity unifies an authenticated Registered User or Signed Guest.
@@ -117,6 +118,9 @@ func clearGuestCookie(w http.ResponseWriter, st *state.AppState) {
 
 func extractGuestToken(r *http.Request, allowQuery bool) string {
 	if raw := strings.TrimSpace(r.Header.Get(guestTokenHeader)); raw != "" {
+		return raw
+	}
+	if raw := strings.TrimSpace(r.Header.Get(guestTokenHeaderAlias)); raw != "" {
 		return raw
 	}
 	if allowQuery {
@@ -350,6 +354,7 @@ func createOrResumeGuestSession(w http.ResponseWriter, r *http.Request, st *stat
 						kittensManagerForState(st).updateMemKittensGuestName(guestID, clean)
 						bomberManagerForState(st).updateMemBomberGuestName(guestID, clean)
 						ludoManagerForState(st).updateMemLudoGuestName(guestID, clean)
+						bauCuaManagerForState(st).updateMemBauCuaGuestName(guestID, clean)
 					}
 				}
 				signed := setGuestCookie(w, st, doc.ID)
@@ -484,6 +489,7 @@ func patchGuestSession(w http.ResponseWriter, r *http.Request, st *state.AppStat
 		kittensMgr.updateMemKittensGuestName(guestID, cleanName)
 		bomberManagerForState(st).updateMemBomberGuestName(guestID, cleanName)
 		ludoManagerForState(st).updateMemLudoGuestName(guestID, cleanName)
+		bauCuaManagerForState(st).updateMemBauCuaGuestName(guestID, cleanName)
 	}
 
 	signed := setGuestCookie(w, st, doc.ID)
@@ -558,6 +564,7 @@ func claimGuestSession(w http.ResponseWriter, r *http.Request, st *state.AppStat
 		mergedGames += kittensMgr.claimMemKittensGuestToUser(guestID, reg)
 		mergedGames += bomberManagerForState(st).claimMemBomberGuestToUser(guestID, reg)
 		mergedGames += ludoManagerForState(st).claimMemLudoGuestToUser(guestID, reg)
+		mergedGames += bauCuaManagerForState(st).claimMemBauCuaGuestToUser(guestID, reg)
 	}
 
 	clearGuestCookie(w, st)

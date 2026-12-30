@@ -15,36 +15,37 @@ const (
 
 // UnoLeaderboardEntry is one ranked row returned by GET /api/minigames/uno/leaderboard.
 type UnoLeaderboardEntry struct {
-	Rank           int     `json:"rank"`
-	PlayerType     string  `json:"playerType"` // "user" | "guest"
-	PlayerID       string  `json:"playerId"`
-	DisplayName    string  `json:"displayName"`
-	Username       *string `json:"username"`
-	AvatarURL      *string `json:"avatarUrl"`
-	AvatarSeed     *string `json:"avatarSeed"`
-	EloRating      int     `json:"eloRating"`
-	PeakElo        int     `json:"peakElo"`
-	MatchesPlayed  int     `json:"matchesPlayed"`
-	Wins           int     `json:"wins"`
-	Losses         int     `json:"losses"`
-	WinRate        float64 `json:"winRate"`
-	ClassicWins    int     `json:"classicWins"`
-	PartyWins      int     `json:"partyWins"`
-	NoMercyWins    int     `json:"noMercyWins"`
-	UnoCatches     int     `json:"unoCatches"`
-	MercyKOs       int     `json:"mercyKos"`
-	BestRoundScore int     `json:"bestRoundScore"`
-	TotalPoints    int64   `json:"totalPoints"`
-	CurrentStreak  int     `json:"currentStreak"`
-	BestStreak     int     `json:"bestStreak"`
-	LastPlayedAt   *string `json:"lastPlayedAt"`
+	Rank           int      `json:"rank"`
+	PlayerType     string   `json:"playerType"` // "user" | "guest"
+	PlayerID       string   `json:"playerId"`
+	DisplayName    string   `json:"displayName"`
+	Username       *string  `json:"username"`
+	AvatarURL      *string  `json:"avatarUrl"`
+	AvatarSeed     *string  `json:"avatarSeed"`
+	EloRating      int      `json:"eloRating"`
+	PeakElo        int      `json:"peakElo"`
+	MatchesPlayed  int      `json:"matchesPlayed"`
+	Wins           int      `json:"wins"`
+	Losses         int      `json:"losses"`
+	WinRate        float64  `json:"winRate"`
+	ClassicWins    int      `json:"classicWins"`
+	PartyWins      int      `json:"partyWins"`
+	NoMercyWins    int      `json:"noMercyWins"`
+	UnoCatches     int      `json:"unoCatches"`
+	MercyKOs       int      `json:"mercyKos"`
+	BestRoundScore int      `json:"bestRoundScore"`
+	TotalPoints    int64    `json:"totalPoints"`
+	CurrentStreak  int      `json:"currentStreak"`
+	BestStreak     int      `json:"bestStreak"`
+	RankTier       RankTier `json:"rankTier"`
+	LastPlayedAt   *string  `json:"lastPlayedAt"`
 }
 
 // UnoLeaderboardQuery encapsulates validated filter, mode, sort, search, and pagination parameters.
 type UnoLeaderboardQuery struct {
 	Filter string // "all" | "member" | "guest"
 	Mode   string // "all" | "classic" | "party" | "no_mercy"
-	Sort   string // "elo" | "wins" | "no_mercy_wins" | "uno_catches" | "best_round_score" | "best_streak"
+	Sort   string // "elo" | "wins" | "no_mercy_wins" | "uno_catches" | "mercy_kos" | "best_round_score" | "best_streak"
 	Search string
 	Limit  int
 	Offset int
@@ -77,6 +78,8 @@ func (q UnoLeaderboardQuery) Normalize() UnoLeaderboardQuery {
 		q.Sort = "no_mercy_wins"
 	case "uno_catches", "catches":
 		q.Sort = "uno_catches"
+	case "mercy_kos", "mercy":
+		q.Sort = "mercy_kos"
 	case "best_round_score", "best_score", "score":
 		q.Sort = "best_round_score"
 	case "best_streak", "streak":

@@ -3,7 +3,6 @@ package minigame
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"time"
 
@@ -186,6 +185,9 @@ func UpdateGuestDisplayName(ctx context.Context, q base.DBTX, guestID uuid.UUID,
 		if err := renameLudoGuestInTx(ctx, runner, guestID, cleanName); err != nil {
 			return apperr.FromError(err)
 		}
+		if err := renameBauCuaGuestInTx(ctx, runner, guestID, cleanName); err != nil {
+			return apperr.FromError(err)
+		}
 		return nil
 	}
 
@@ -284,21 +286,23 @@ func ClaimGuestProfileToUser(
 
 	// Merge guest leaderboard stats into user's leaderboard row and remove standalone guest row.
 	var (
-		gELO, gBest, gGames, gOffGames, gWins, gPeakNW, gBankrupt int
-		gOffELO, gOffBest, gOffWins, gOffPeakNW                   int
-		gTotal                                                    int64
-		gBestTurn                                                 *int
-		gLastPlayed                                               time.Time
+		gELO, gPeakELO, gBest, gGames, gOffGames, gWins, gLosses, gPeakNW, gBankrupt int
+		gOffELO, gOffBest, gOffWins, gOffPeakNW, gCurStreak, gBestStreak             int
+		gTotal                                                                       int64
+		gBestTurn                                                                    *int
+		gLastPlayed                                                                  time.Time
 	)
 	lbErr := tx.QueryRow(
 		ctx,
-		`SELECT elo, best_score, total_score, games_played, official_games_played,
-		        wins, peak_net_worth, bankruptcies_inflicted, best_turn_win, last_played_at,
+		`SELECT elo, peak_elo, best_score, total_score, games_played, official_games_played,
+		        wins, losses, peak_net_worth, bankruptcies_inflicted, best_turn_win,
+		        current_streak, best_streak, last_played_at,
 		        official_elo, official_best_score, official_wins, official_peak_net_worth
 		 FROM minigame_monopoly_leaderboard
 		 WHERE player_type = 'guest' AND player_id = $1 FOR UPDATE`,
 		guestID,
-	).Scan(&gELO, &gBest, &gTotal, &gGames, &gOffGames, &gWins, &gPeakNW, &gBankrupt, &gBestTurn, &gLastPlayed,
+	).Scan(&gELO, &gPeakELO, &gBest, &gTotal, &gGames, &gOffGames, &gWins, &gLosses, &gPeakNW, &gBankrupt, &gBestTurn,
+		&gCurStreak, &gBestStreak, &gLastPlayed,
 		&gOffELO, &gOffBest, &gOffWins, &gOffPeakNW)
 	if lbErr == nil {
 		if mergedGames < gGames {
@@ -308,14 +312,16 @@ func ClaimGuestProfileToUser(
 			ctx,
 			`INSERT INTO minigame_monopoly_leaderboard (
 			     player_type, player_id, display_name, username, avatar_url, avatar_seed,
-			     elo, best_score, total_score, games_played, official_games_played,
-			     wins, peak_net_worth, bankruptcies_inflicted, best_turn_win, last_played_at,
+			     elo, peak_elo, best_score, total_score, games_played, official_games_played,
+			     wins, losses, peak_net_worth, bankruptcies_inflicted, best_turn_win,
+			     current_streak, best_streak, last_played_at,
 			     official_elo, official_best_score, official_wins, official_peak_net_worth, updated_at
 			 ) VALUES (
 			     'user', $1, $2, $3, $4, '',
-			     $5, $6, $7, $8, $9,
-			     $10, $11, $12, $13, $14,
-			     $15, $16, $17, $18, NOW()
+			     $5, $6, $7, $8, $9, $10,
+			     $11, $12, $13, $14, $15,
+			     $16, $17, $18,
+			     $19, $20, $21, $22, NOW()
 			 )
 			 ON CONFLICT (player_type, player_id) DO UPDATE SET
 			     display_name = EXCLUDED.display_name,
@@ -325,6 +331,14 @@ func ClaimGuestProfileToUser(
 			         minigame_monopoly_leaderboard.elo * GREATEST(minigame_monopoly_leaderboard.games_played, 1) +
 			         EXCLUDED.elo * GREATEST(EXCLUDED.games_played, 1)
 			     )::numeric / GREATEST(minigame_monopoly_leaderboard.games_played + EXCLUDED.games_played, 1))::int),
+			     peak_elo = GREATEST(
+			         minigame_monopoly_leaderboard.peak_elo,
+			         EXCLUDED.peak_elo,
+			         ROUND((
+			             minigame_monopoly_leaderboard.elo * GREATEST(minigame_monopoly_leaderboard.games_played, 1) +
+			             EXCLUDED.elo * GREATEST(EXCLUDED.games_played, 1)
+			         )::numeric / GREATEST(minigame_monopoly_leaderboard.games_played + EXCLUDED.games_played, 1))::int
+			     ),
 			     official_elo = CASE
 			         WHEN EXCLUDED.official_games_played <= 0 THEN minigame_monopoly_leaderboard.official_elo
 			         WHEN minigame_monopoly_leaderboard.official_games_played <= 0 THEN EXCLUDED.official_elo
@@ -339,6 +353,7 @@ func ClaimGuestProfileToUser(
 			     games_played = minigame_monopoly_leaderboard.games_played + EXCLUDED.games_played,
 			     official_games_played = minigame_monopoly_leaderboard.official_games_played + EXCLUDED.official_games_played,
 			     wins = minigame_monopoly_leaderboard.wins + EXCLUDED.wins,
+			     losses = minigame_monopoly_leaderboard.losses + EXCLUDED.losses,
 			     official_wins = minigame_monopoly_leaderboard.official_wins + EXCLUDED.official_wins,
 			     peak_net_worth = GREATEST(minigame_monopoly_leaderboard.peak_net_worth, EXCLUDED.peak_net_worth),
 			     official_peak_net_worth = GREATEST(minigame_monopoly_leaderboard.official_peak_net_worth, EXCLUDED.official_peak_net_worth),
@@ -348,11 +363,17 @@ func ClaimGuestProfileToUser(
 			         WHEN minigame_monopoly_leaderboard.best_turn_win IS NULL THEN EXCLUDED.best_turn_win
 			         ELSE LEAST(minigame_monopoly_leaderboard.best_turn_win, EXCLUDED.best_turn_win)
 			     END,
+			     current_streak = CASE
+			         WHEN EXCLUDED.last_played_at > minigame_monopoly_leaderboard.last_played_at THEN EXCLUDED.current_streak
+			         ELSE minigame_monopoly_leaderboard.current_streak
+			     END,
+			     best_streak = GREATEST(minigame_monopoly_leaderboard.best_streak, EXCLUDED.best_streak),
 			     last_played_at = GREATEST(minigame_monopoly_leaderboard.last_played_at, EXCLUDED.last_played_at),
 			     updated_at = NOW()`,
 			userID, displayName, username, avatarURL,
-			gELO, gBest, gTotal, gGames, gOffGames,
-			gWins, gPeakNW, gBankrupt, gBestTurn, gLastPlayed,
+			gELO, gPeakELO, gBest, gTotal, gGames, gOffGames,
+			gWins, gLosses, gPeakNW, gBankrupt, gBestTurn,
+			gCurStreak, gBestStreak, gLastPlayed,
 			gOffELO, gOffBest, gOffWins, gOffPeakNW,
 		)
 		if err != nil {
@@ -393,18 +414,24 @@ func ClaimGuestProfileToUser(
 	}
 
 	var (
-		ggELO, ggGames, ggWins, ggBoss, ggPitKOs, ggBestHit, ggBestScore int
-		ggTotalDmg                                                       int64
-		ggLastPlayed                                                     time.Time
+		ggELO, ggPeak, ggGames, ggWins, ggLosses, ggBoss, ggPitKOs, ggBestHit, ggBestScore int
+		ggKills, ggPvPWins, ggBossRush, ggCurStreak, ggBestStreak                          int
+		ggTotalDmg                                                                         int64
+		ggLastPlayed                                                                       time.Time
 	)
 	glbErr := tx.QueryRow(
 		ctx,
-		`SELECT elo_rating, games_played, wins, boss_clears,
-		        total_damage, pit_kos, best_hit, best_score, last_played_at
+		`SELECT elo_rating, peak_elo, games_played, wins, losses, boss_clears,
+		        total_kills, pvp_wins, boss_rush_clears,
+		        total_damage, pit_kos, best_hit, best_score,
+		        current_streak, best_streak, last_played_at
 		 FROM minigame_gunny_leaderboard
 		 WHERE player_type = 'guest' AND player_id = $1 FOR UPDATE`,
 		guestID,
-	).Scan(&ggELO, &ggGames, &ggWins, &ggBoss, &ggTotalDmg, &ggPitKOs, &ggBestHit, &ggBestScore, &ggLastPlayed)
+	).Scan(&ggELO, &ggPeak, &ggGames, &ggWins, &ggLosses, &ggBoss,
+		&ggKills, &ggPvPWins, &ggBossRush,
+		&ggTotalDmg, &ggPitKOs, &ggBestHit, &ggBestScore,
+		&ggCurStreak, &ggBestStreak, &ggLastPlayed)
 	if glbErr == nil {
 		if gunnyMerged < ggGames {
 			gunnyMerged = ggGames
@@ -413,12 +440,16 @@ func ClaimGuestProfileToUser(
 			ctx,
 			`INSERT INTO minigame_gunny_leaderboard (
 			     player_type, player_id, display_name, username, avatar_url, avatar_seed,
-			     elo_rating, games_played, wins, boss_clears,
-			     total_damage, pit_kos, best_hit, best_score, last_played_at, updated_at
+			     elo_rating, peak_elo, games_played, wins, losses, boss_clears,
+			     total_kills, pvp_wins, boss_rush_clears,
+			     total_damage, pit_kos, best_hit, best_score,
+			     current_streak, best_streak, last_played_at, updated_at
 			 ) VALUES (
 			     'user', $1, $2, $3, $4, '',
-			     $5, $6, $7, $8,
-			     $9, $10, $11, $12, $13, NOW()
+			     $5, $6, $7, $8, $9, $10,
+			     $11, $12, $13,
+			     $14, $15, $16, $17,
+			     $18, $19, $20, NOW()
 			 )
 			 ON CONFLICT (player_type, player_id) DO UPDATE SET
 			     display_name = EXCLUDED.display_name,
@@ -428,18 +459,37 @@ func ClaimGuestProfileToUser(
 			         minigame_gunny_leaderboard.elo_rating * GREATEST(minigame_gunny_leaderboard.games_played, 1) +
 			         EXCLUDED.elo_rating * GREATEST(EXCLUDED.games_played, 1)
 			     )::numeric / GREATEST(minigame_gunny_leaderboard.games_played + EXCLUDED.games_played, 1))::int),
+			     peak_elo = GREATEST(
+			         minigame_gunny_leaderboard.peak_elo,
+			         EXCLUDED.peak_elo,
+			         ROUND((
+			             minigame_gunny_leaderboard.elo_rating * GREATEST(minigame_gunny_leaderboard.games_played, 1) +
+			             EXCLUDED.elo_rating * GREATEST(EXCLUDED.games_played, 1)
+			         )::numeric / GREATEST(minigame_gunny_leaderboard.games_played + EXCLUDED.games_played, 1))::int
+			     ),
 			     games_played = minigame_gunny_leaderboard.games_played + EXCLUDED.games_played,
 			     wins = minigame_gunny_leaderboard.wins + EXCLUDED.wins,
+			     losses = minigame_gunny_leaderboard.losses + EXCLUDED.losses,
 			     boss_clears = minigame_gunny_leaderboard.boss_clears + EXCLUDED.boss_clears,
+			     total_kills = minigame_gunny_leaderboard.total_kills + EXCLUDED.total_kills,
+			     pvp_wins = minigame_gunny_leaderboard.pvp_wins + EXCLUDED.pvp_wins,
+			     boss_rush_clears = minigame_gunny_leaderboard.boss_rush_clears + EXCLUDED.boss_rush_clears,
 			     total_damage = minigame_gunny_leaderboard.total_damage + EXCLUDED.total_damage,
 			     pit_kos = minigame_gunny_leaderboard.pit_kos + EXCLUDED.pit_kos,
 			     best_hit = GREATEST(minigame_gunny_leaderboard.best_hit, EXCLUDED.best_hit),
 			     best_score = GREATEST(minigame_gunny_leaderboard.best_score, EXCLUDED.best_score),
+			     current_streak = CASE
+			         WHEN EXCLUDED.last_played_at > minigame_gunny_leaderboard.last_played_at THEN EXCLUDED.current_streak
+			         ELSE minigame_gunny_leaderboard.current_streak
+			     END,
+			     best_streak = GREATEST(minigame_gunny_leaderboard.best_streak, EXCLUDED.best_streak),
 			     last_played_at = GREATEST(minigame_gunny_leaderboard.last_played_at, EXCLUDED.last_played_at),
 			     updated_at = NOW()`,
 			userID, displayName, username, avatarURL,
-			ggELO, ggGames, ggWins, ggBoss,
-			ggTotalDmg, ggPitKOs, ggBestHit, ggBestScore, ggLastPlayed,
+			ggELO, ggPeak, ggGames, ggWins, ggLosses, ggBoss,
+			ggKills, ggPvPWins, ggBossRush,
+			ggTotalDmg, ggPitKOs, ggBestHit, ggBestScore,
+			ggCurStreak, ggBestStreak, ggLastPlayed,
 		)
 		if err != nil {
 			return 0, apperr.FromError(err)
@@ -479,6 +529,12 @@ func ClaimGuestProfileToUser(
 		return 0, apperr.FromError(err)
 	}
 	mergedGames += ludoMerged
+
+	bauCuaMerged, err := claimBauCuaGuestInTx(ctx, tx, guestID, userID, username, displayName, avatarURL)
+	if err != nil {
+		return 0, apperr.FromError(err)
+	}
+	mergedGames += bauCuaMerged
 
 	if err := tx.Commit(ctx); err != nil {
 		return 0, apperr.FromError(err)
@@ -591,9 +647,11 @@ func RecordCompletedMatch(ctx context.Context, pool *pgxpool.Pool, rec MatchReco
 		}
 
 		winInc := 0
+		lossInc := 1
 		var bestTurnWin *int
 		if pl.Placement == 1 {
 			winInc = 1
+			lossInc = 0
 			if rec.TotalTurns > 0 {
 				t := rec.TotalTurns
 				bestTurnWin = &t
@@ -602,6 +660,10 @@ func RecordCompletedMatch(ctx context.Context, pool *pgxpool.Pool, rec MatchReco
 		initialELO := 1200 + pl.EloDelta
 		if initialELO < 100 {
 			initialELO = 100
+		}
+		initialPeak := initialELO
+		if initialPeak < 1200 {
+			initialPeak = 1200
 		}
 		initOffELO := 1200
 		initOffScore := 0
@@ -620,28 +682,36 @@ func RecordCompletedMatch(ctx context.Context, pool *pgxpool.Pool, rec MatchReco
 			ctx,
 			`INSERT INTO minigame_monopoly_leaderboard (
 			     player_type, player_id, display_name, username, avatar_url, avatar_seed,
-			     elo, best_score, total_score, games_played, official_games_played,
-			     wins, peak_net_worth, bankruptcies_inflicted, best_turn_win, last_played_at,
+			     elo, peak_elo, best_score, total_score, games_played, official_games_played,
+			     wins, losses, peak_net_worth, bankruptcies_inflicted, best_turn_win,
+			     current_streak, best_streak, last_played_at,
 			     official_elo, official_best_score, official_wins, official_peak_net_worth, updated_at
 			 ) VALUES (
 			     $1, $2, $3, $4, $5, $6,
-			     $7, $8, $9, 1, $10,
-			     $11, $12, $13, $14, $15,
-			     $17, $18, $19, $20, NOW()
+			     $7, $8, $9, $10, 1, $11,
+			     $12, $13, $14, $15, $16,
+			     $12, $12, $17,
+			     $19, $20, $21, $22, NOW()
 			 )
 			 ON CONFLICT (player_type, player_id) DO UPDATE SET
 			     display_name = EXCLUDED.display_name,
 			     username = CASE WHEN EXCLUDED.username <> '' THEN EXCLUDED.username ELSE minigame_monopoly_leaderboard.username END,
 			     avatar_url = CASE WHEN EXCLUDED.avatar_url <> '' THEN EXCLUDED.avatar_url ELSE minigame_monopoly_leaderboard.avatar_url END,
 			     avatar_seed = CASE WHEN EXCLUDED.avatar_seed <> '' THEN EXCLUDED.avatar_seed ELSE minigame_monopoly_leaderboard.avatar_seed END,
-			     elo = GREATEST(100, minigame_monopoly_leaderboard.elo + $16),
-			     official_elo = CASE WHEN EXCLUDED.official_games_played > 0 THEN GREATEST(100, minigame_monopoly_leaderboard.official_elo + $21) ELSE minigame_monopoly_leaderboard.official_elo END,
+			     elo = GREATEST(100, minigame_monopoly_leaderboard.elo + $18),
+			     peak_elo = GREATEST(
+			         minigame_monopoly_leaderboard.peak_elo,
+			         GREATEST(100, minigame_monopoly_leaderboard.elo + $18),
+			         CASE WHEN EXCLUDED.official_games_played > 0 THEN GREATEST(100, minigame_monopoly_leaderboard.official_elo + $23) ELSE minigame_monopoly_leaderboard.official_elo END
+			     ),
+			     official_elo = CASE WHEN EXCLUDED.official_games_played > 0 THEN GREATEST(100, minigame_monopoly_leaderboard.official_elo + $23) ELSE minigame_monopoly_leaderboard.official_elo END,
 			     best_score = GREATEST(minigame_monopoly_leaderboard.best_score, EXCLUDED.best_score),
 			     official_best_score = CASE WHEN EXCLUDED.official_games_played > 0 THEN GREATEST(minigame_monopoly_leaderboard.official_best_score, EXCLUDED.official_best_score) ELSE minigame_monopoly_leaderboard.official_best_score END,
 			     total_score = minigame_monopoly_leaderboard.total_score + EXCLUDED.total_score,
 			     games_played = minigame_monopoly_leaderboard.games_played + 1,
 			     official_games_played = minigame_monopoly_leaderboard.official_games_played + EXCLUDED.official_games_played,
 			     wins = minigame_monopoly_leaderboard.wins + EXCLUDED.wins,
+			     losses = minigame_monopoly_leaderboard.losses + EXCLUDED.losses,
 			     official_wins = minigame_monopoly_leaderboard.official_wins + EXCLUDED.official_wins,
 			     peak_net_worth = GREATEST(minigame_monopoly_leaderboard.peak_net_worth, EXCLUDED.peak_net_worth),
 			     official_peak_net_worth = CASE WHEN EXCLUDED.official_games_played > 0 THEN GREATEST(minigame_monopoly_leaderboard.official_peak_net_worth, EXCLUDED.official_peak_net_worth) ELSE minigame_monopoly_leaderboard.official_peak_net_worth END,
@@ -651,11 +721,16 @@ func RecordCompletedMatch(ctx context.Context, pool *pgxpool.Pool, rec MatchReco
 			         WHEN minigame_monopoly_leaderboard.best_turn_win IS NULL THEN EXCLUDED.best_turn_win
 			         ELSE LEAST(minigame_monopoly_leaderboard.best_turn_win, EXCLUDED.best_turn_win)
 			     END,
+			     current_streak = CASE WHEN EXCLUDED.wins > 0 THEN minigame_monopoly_leaderboard.current_streak + 1 ELSE 0 END,
+			     best_streak = GREATEST(
+			         minigame_monopoly_leaderboard.best_streak,
+			         CASE WHEN EXCLUDED.wins > 0 THEN minigame_monopoly_leaderboard.current_streak + 1 ELSE 0 END
+			     ),
 			     last_played_at = EXCLUDED.last_played_at,
 			     updated_at = NOW()`,
 			pl.PlayerType, *pl.PlayerID, pl.DisplayName, pl.Username, pl.AvatarURL, pl.AvatarSeed,
-			initialELO, pl.Score, int64(pl.Score), isOfficial,
-			winInc, pl.NetWorth, pl.BankruptciesInflicted, bestTurnWin, rec.FinishedAt.UTC(), pl.EloDelta,
+			initialELO, initialPeak, pl.Score, int64(pl.Score), isOfficial,
+			winInc, lossInc, pl.NetWorth, pl.BankruptciesInflicted, bestTurnWin, rec.FinishedAt.UTC(), pl.EloDelta,
 			initOffELO, initOffScore, initOffWins, initOffPeakNW, offDelta,
 		); err != nil {
 			return apperr.FromError(err)
@@ -666,209 +741,6 @@ func RecordCompletedMatch(ctx context.Context, pool *pgxpool.Pool, rec MatchReco
 		return apperr.FromError(err)
 	}
 	return nil
-}
-
-func leaderboardColumnsAndOrder(params LeaderboardQuery) (selectCols, whereClause, orderClause string) {
-	whereParts := []string{}
-	eloCol, scoreCol, winsCol, nwCol, gamesCol := "elo", "best_score", "wins", "peak_net_worth", "games_played"
-	if params.RuleMode == "official" {
-		whereParts = append(whereParts, "official_games_played > 0")
-		eloCol, scoreCol, winsCol, nwCol, gamesCol = "official_elo", "official_best_score", "official_wins", "official_peak_net_worth", "official_games_played"
-	} else {
-		whereParts = append(whereParts, "games_played > 0")
-	}
-	switch params.Filter {
-	case "registered":
-		whereParts = append(whereParts, "player_type = 'user'")
-	case "guest":
-		whereParts = append(whereParts, "player_type = 'guest'")
-	}
-	whereClause = whereParts[0]
-	for i := 1; i < len(whereParts); i++ {
-		whereClause += " AND " + whereParts[i]
-	}
-
-	selectCols = fmt.Sprintf(
-		`player_type, player_id, display_name, username, avatar_url, avatar_seed,
-		 %s, %s, total_score, %s, official_games_played,
-		 %s, %s, bankruptcies_inflicted, best_turn_win, last_played_at`,
-		eloCol, scoreCol, gamesCol, winsCol, nwCol,
-	)
-
-	switch params.Sort {
-	case "best_score":
-		orderClause = fmt.Sprintf("%s DESC, %s DESC, player_id ASC", scoreCol, eloCol)
-	case "wins":
-		orderClause = fmt.Sprintf("%s DESC, %s DESC, player_id ASC", winsCol, eloCol)
-	case "peak_net_worth":
-		orderClause = fmt.Sprintf("%s DESC, %s DESC, player_id ASC", nwCol, eloCol)
-	default:
-		orderClause = fmt.Sprintf("%s DESC, %s DESC, player_id ASC", eloCol, scoreCol)
-	}
-	return selectCols, whereClause, orderClause
-}
-
-func scanLeaderboardRow(row pgx.Row, rank int) (LeaderboardEntry, error) {
-	var (
-		e          LeaderboardEntry
-		pid        uuid.UUID
-		username   string
-		avatarURL  string
-		avatarSeed string
-		lastPlayed *time.Time
-	)
-	err := row.Scan(
-		&e.PlayerType, &pid, &e.DisplayName, &username, &avatarURL, &avatarSeed,
-		&e.ELO, &e.BestScore, &e.TotalScore, &e.GamesPlayed, &e.OfficialGamesPlayed,
-		&e.Wins, &e.PeakNetWorth, &e.BankruptciesInflicted, &e.BestTurnWin, &lastPlayed,
-	)
-	if err != nil {
-		return LeaderboardEntry{}, err
-	}
-	e.Rank = rank
-	e.PlayerID = pid.String()
-	if username != "" {
-		u := username
-		e.Username = &u
-	}
-	if avatarURL != "" {
-		a := avatarURL
-		e.AvatarURL = &a
-	}
-	if avatarSeed != "" {
-		s := avatarSeed
-		e.AvatarSeed = &s
-	}
-	if lastPlayed != nil {
-		formatted := base.FormatJSISO(lastPlayed.UTC())
-		e.LastPlayedAt = &formatted
-	}
-	e.WinRate = computeWinRate(e.Wins, e.GamesPlayed)
-	return e, nil
-}
-
-// QueryLeaderboard returns a paginated, filtered, sorted leaderboard page.
-func QueryLeaderboard(ctx context.Context, q base.DBTX, rawParams LeaderboardQuery) (LeaderboardPage, *apperr.AppError) {
-	params := rawParams.Normalize()
-	page := LeaderboardPage{
-		Entries:  []LeaderboardEntry{},
-		Limit:    params.Limit,
-		Offset:   params.Offset,
-		Filter:   params.Filter,
-		RuleMode: params.RuleMode,
-		Sort:     params.Sort,
-	}
-	if q == nil {
-		return page, nil
-	}
-
-	selectCols, whereClause, orderClause := leaderboardColumnsAndOrder(params)
-	if err := q.QueryRow(
-		ctx,
-		"SELECT COUNT(*) FROM minigame_monopoly_leaderboard WHERE "+whereClause,
-	).Scan(&page.Total); err != nil {
-		return page, apperr.FromError(err)
-	}
-	if page.Total == 0 {
-		return page, nil
-	}
-
-	sql := fmt.Sprintf(
-		`SELECT %s
-		 FROM minigame_monopoly_leaderboard
-		 WHERE %s
-		 ORDER BY %s
-		 LIMIT $1 OFFSET $2`,
-		selectCols, whereClause, orderClause,
-	)
-	rows, err := q.Query(ctx, sql, params.Limit, params.Offset)
-	if err != nil {
-		return page, apperr.FromError(err)
-	}
-	defer rows.Close()
-
-	idx := 0
-	for rows.Next() {
-		entry, scanErr := scanLeaderboardRow(rows, params.Offset+idx+1)
-		if scanErr != nil {
-			return page, apperr.FromError(scanErr)
-		}
-		page.Entries = append(page.Entries, entry)
-		idx++
-	}
-	if err := rows.Err(); err != nil {
-		return page, apperr.FromError(err)
-	}
-	return page, nil
-}
-
-// QueryMyLeaderboardEntry fetches the viewer's own leaderboard entry and exact rank under params.
-func QueryMyLeaderboardEntry(
-	ctx context.Context,
-	q base.DBTX,
-	rawParams LeaderboardQuery,
-	playerType string,
-	playerID uuid.UUID,
-) (*LeaderboardEntry, *apperr.AppError) {
-	if q == nil || playerID == uuid.Nil || (playerType != "user" && playerType != "guest") {
-		return nil, nil
-	}
-	params := rawParams.Normalize()
-	if params.Filter == "registered" && playerType != "user" {
-		return nil, nil
-	}
-	if params.Filter == "guest" && playerType != "guest" {
-		return nil, nil
-	}
-	selectCols, whereClause, _ := leaderboardColumnsAndOrder(params)
-	row := q.QueryRow(
-		ctx,
-		fmt.Sprintf(
-			`SELECT %s
-			 FROM minigame_monopoly_leaderboard
-			 WHERE player_type = $1 AND player_id = $2`,
-			selectCols,
-		),
-		playerType, playerID,
-	)
-	entry, err := scanLeaderboardRow(row, 1)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, apperr.FromError(err)
-	}
-	if entry.GamesPlayed <= 0 || (params.RuleMode == "official" && entry.OfficialGamesPlayed <= 0) {
-		return nil, nil
-	}
-
-	eloCol, scoreCol, winsCol, nwCol := "elo", "best_score", "wins", "peak_net_worth"
-	if params.RuleMode == "official" {
-		eloCol, scoreCol, winsCol, nwCol = "official_elo", "official_best_score", "official_wins", "official_peak_net_worth"
-	}
-	var rankCond string
-	var args []any
-	switch params.Sort {
-	case "best_score":
-		rankCond = fmt.Sprintf("(%s > $1 OR (%s = $1 AND %s > $2) OR (%s = $1 AND %s = $2 AND player_id < $3))", scoreCol, scoreCol, eloCol, scoreCol, eloCol)
-		args = []any{entry.BestScore, entry.ELO, playerID}
-	case "wins":
-		rankCond = fmt.Sprintf("(%s > $1 OR (%s = $1 AND %s > $2) OR (%s = $1 AND %s = $2 AND player_id < $3))", winsCol, winsCol, eloCol, winsCol, eloCol)
-		args = []any{entry.Wins, entry.ELO, playerID}
-	case "peak_net_worth":
-		rankCond = fmt.Sprintf("(%s > $1 OR (%s = $1 AND %s > $2) OR (%s = $1 AND %s = $2 AND player_id < $3))", nwCol, nwCol, eloCol, nwCol, eloCol)
-		args = []any{entry.PeakNetWorth, entry.ELO, playerID}
-	default:
-		rankCond = fmt.Sprintf("(%s > $1 OR (%s = $1 AND %s > $2) OR (%s = $1 AND %s = $2 AND player_id < $3))", eloCol, eloCol, scoreCol, eloCol, scoreCol)
-		args = []any{entry.ELO, entry.BestScore, playerID}
-	}
-
-	var rank int
-	rankSQL := fmt.Sprintf("SELECT 1 + COUNT(*) FROM minigame_monopoly_leaderboard WHERE %s AND %s", whereClause, rankCond)
-	if rErr := q.QueryRow(ctx, rankSQL, args...).Scan(&rank); rErr == nil {
-		entry.Rank = rank
-	}
-	return &entry, nil
 }
 
 // QueryMatchHistory returns paginated finished Monopoly matches and the true total count.

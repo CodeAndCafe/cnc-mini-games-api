@@ -650,7 +650,7 @@ func TestFuzz1050MatchesStrictCardConservationAndTermination(t *testing.T) {
 
 	for mIdx, mode := range modes {
 		for i := 0; i < 350; i++ {
-			numPlayers := MinPlayers + (i % (MaxPlayers - MinPlayers + 1)) // 2..5
+			numPlayers := MinPlayers + (i % (MaxPlayers - MinPlayers + 1)) // 2..10
 			seed := int64(mIdx*100000 + i*31 + numPlayers + 7)
 			var clock int64 = 1_700_000_000_000
 
@@ -668,7 +668,7 @@ func TestFuzz1050MatchesStrictCardConservationAndTermination(t *testing.T) {
 			}
 
 			steps := 0
-			const maxSteps = 2500
+			const maxSteps = 5000
 			for g.Phase != PhaseMatchOver {
 				steps++
 				if steps > maxSteps {
@@ -716,4 +716,123 @@ func TestFuzz1050MatchesStrictCardConservationAndTermination(t *testing.T) {
 	}
 	t.Logf("1050-match fuzz passed: matches=%d totalSteps=%d totalDefuses=%d totalNopes=%d",
 		totalMatches, totalSteps, totalDefuses, totalNopes)
+}
+
+func TestPartyPackDeckScaling6P8P10PAndNoChaosDeadlock(t *testing.T) {
+	// Exact Party Pack x2 totals per locked contract #218 (while keeping 2..5P 1x unchanged).
+	wantTotals := []struct {
+		mode      Mode
+		n         int
+		total     int
+		deckScale int
+		partyPack bool
+		defuses   int
+		hazardCnt int
+	}{
+		{ModeClassic, 5, 56, 1, false, 6, 4},
+		{ModeImploding, 5, 75, 1, false, 6, 4},
+		{ModeChaos, 5, 90, 1, false, 6, 6},
+		{ModeClassic, 6, 105, 2, true, 8, 5},
+		{ModeImploding, 6, 143, 2, true, 8, 5},
+		{ModeChaos, 6, 172, 2, true, 8, 8},
+		{ModeClassic, 8, 109, 2, true, 10, 7},
+		{ModeImploding, 8, 147, 2, true, 10, 7},
+		{ModeChaos, 8, 176, 2, true, 10, 10},
+		{ModeClassic, 10, 113, 2, true, 12, 9},
+		{ModeImploding, 10, 151, 2, true, 12, 9},
+		{ModeChaos, 10, 180, 2, true, 12, 12},
+	}
+
+	for _, tc := range wantTotals {
+		if got := ExpectedDeckSize(tc.mode, tc.n); got != tc.total {
+			t.Fatalf("ExpectedDeckSize(%s, %d) = %d, want %d", tc.mode, tc.n, got, tc.total)
+		}
+		if got := TotalDefuseCount(tc.n); got != tc.defuses {
+			t.Fatalf("TotalDefuseCount(%d) = %d, want %d", tc.n, got, tc.defuses)
+		}
+		if got := len(BuildHazardCards(tc.mode, tc.n)); got != tc.hazardCnt {
+			t.Fatalf("BuildHazardCards(%s, %d) len = %d, want %d", tc.mode, tc.n, got, tc.hazardCnt)
+		}
+		g, err := NewGame(NewGameConfig{
+			MatchID: fmt.Sprintf("pp-%s-%d", tc.mode, tc.n),
+			Mode:    tc.mode,
+			Seed:    int64(tc.n*100 + 7),
+			Players: makeTestPlayers(tc.n, true),
+		})
+		if err != nil {
+			t.Fatalf("NewGame(%s, %d): %v", tc.mode, tc.n, err)
+		}
+		if err := g.AssertConservation(); err != nil {
+			t.Fatalf("conservation(%s, %d): %v", tc.mode, tc.n, err)
+		}
+		proj := g.ProjectForViewer(g.Players[0].ID)
+		if proj.DeckScale != tc.deckScale || proj.IsPartyPack != tc.partyPack {
+			t.Fatalf("projection(%s, %d) deckScale=%d isPartyPack=%v, want %d/%v",
+				tc.mode, tc.n, proj.DeckScale, proj.IsPartyPack, tc.deckScale, tc.partyPack)
+		}
+	}
+
+	// Verify 10P Chaos has 2 Streaking Kittens and 12 hazards (11 EK + 1 IK), so even if 2 players
+	// hold 2 EKs in hand simultaneously, >= 10 lethal hazards (> N-1 = 9) remain -> zero deadlock!
+	gChaos10, err := NewGame(NewGameConfig{
+		MatchID: "pp-chaos-10-nodeadlock", Mode: ModeChaos, Seed: 2026,
+		Players: makeTestPlayers(10, true),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	streakingCount := 0
+	for _, c := range gChaos10.DrawPile {
+		if c.Code == CodeStreakingKitten {
+			streakingCount++
+		}
+	}
+	for i := range gChaos10.Players {
+		for _, c := range gChaos10.Players[i].Hand {
+			if c.Code == CodeStreakingKitten {
+				streakingCount++
+			}
+		}
+	}
+	if streakingCount != 2 {
+		t.Fatalf("10P Chaos streakingCount = %d, want 2", streakingCount)
+	}
+	if gChaos10.countHazardsInDrawPile()-streakingCount < 9 {
+		t.Fatalf("10P Chaos hazards (%d) - streaking (%d) < N-1 (9) -> deadlock risk!",
+			gChaos10.countHazardsInDrawPile(), streakingCount)
+	}
+
+	// Run 10P human+bot ELO clamping check across full completed simulation.
+	pls := makeTestPlayers(10, true)
+	pls[0].IsAI = false
+	pls[0].PlayerType = PlayerTypeUser
+	pls[0].CurrentELO = 1200
+	var clk int64 = 1_700_000_000_000
+	gSim, _ := NewGame(NewGameConfig{
+		MatchID: "pp-10-elo", Mode: ModeChaos, Seed: 909, Players: pls,
+		NowMs: func() int64 { return clk },
+	})
+	// Let human auto-draw/place until game ends to test 10P ELO math end-to-end.
+	gSim.Players[0].IsAI = true
+	for steps := 0; gSim.Phase != PhaseMatchOver && steps < 5000; steps++ {
+		acted, sErr := gSim.StepAI()
+		if sErr != nil {
+			t.Fatalf("10P sim step %d: %v", steps, sErr)
+		}
+		if !acted {
+			clk += 5000
+			_, _ = gSim.StepAI()
+		}
+	}
+	if gSim.Phase != PhaseMatchOver || len(gSim.FinalStandings) != 10 {
+		t.Fatalf("10P sim did not finish cleanly: phase=%s standings=%d", gSim.Phase, len(gSim.FinalStandings))
+	}
+	// Mark player 0 back as human and recompute standings to verify pairwise 10P ELO bounds.
+	gSim.Players[0].IsAI = false
+	st10 := ComputeFinalStandings(gSim)
+	for _, s := range st10 {
+		if !s.IsAI && (s.EloDelta < -100 || s.EloDelta > 100) {
+			t.Fatalf("10P ELO delta out of bounds: %+v", s)
+		}
+	}
 }

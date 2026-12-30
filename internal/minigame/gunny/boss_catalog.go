@@ -23,6 +23,7 @@ type BossSpec struct {
 	HitboxHalfW     int
 	HitboxH         int
 	ProximityRange  int
+	ProximityDamage int
 	MaxPhases       int
 	PhaseThresholds []int
 	ShieldHP        int
@@ -38,7 +39,7 @@ var bossCatalog = map[BossID]BossSpec{
 		ID: BossAntQueen, StageNumber: 1, NameVi: "Kiến Chúa", NameEn: "Ant Queen",
 		MapID: MapAntCave, MaxHP: 4200, BaseDamage: 185,
 		Attack: 135, Defence: 110, BaseGuard: 110, Agility: 85, Lucky: 60, Delay: 1450,
-		HitboxHalfW: 54, HitboxH: 112, ProximityRange: 170,
+		HitboxHalfW: 54, HitboxH: 112, ProximityRange: 170, ProximityDamage: 460,
 		MaxPhases: 2, PhaseThresholds: []int{50}, ShieldHP: 350, RageThreshold: 0,
 		MinionKind: "worker_ant", MinionNameVi: "Kiến Thợ", MinionHP: 340, MinionDamage: 115,
 	},
@@ -46,33 +47,33 @@ var bossCatalog = map[BossID]BossSpec{
 		ID: BossGuluKing, StageNumber: 2, NameVi: "Vua Gà Gulu", NameEn: "Gulu King",
 		MapID: MapGulu, MaxHP: 5800, BaseDamage: 215,
 		Attack: 165, Defence: 135, BaseGuard: 130, Agility: 95, Lucky: 85, Delay: 1400,
-		HitboxHalfW: 56, HitboxH: 122, ProximityRange: 160,
+		HitboxHalfW: 56, HitboxH: 122, ProximityRange: 160, ProximityDamage: 460,
 		MaxPhases: 2, PhaseThresholds: []int{50}, ShieldHP: 500, RageThreshold: 0,
 		MinionKind: "gulu_guard", MinionNameVi: "Lính Gà Gulu", MinionHP: 420, MinionDamage: 135,
 	},
 	BossMathias: {
 		ID: BossMathias, StageNumber: 3, NameVi: "Vua Bom Mathias", NameEn: "Bomb King Mathias",
-		MapID: MapVolcano, MaxHP: 9600, BaseDamage: 285,
+		MapID: MapVolcano, MaxHP: 8200, BaseDamage: 250,
 		Attack: 235, Defence: 185, BaseGuard: 175, Agility: 120, Lucky: 115, Delay: 1180,
-		HitboxHalfW: 60, HitboxH: 130, ProximityRange: 165,
-		MaxPhases: 3, PhaseThresholds: []int{65, 30}, ShieldHP: 800, RageThreshold: 750,
-		MinionKind: "bombling", MinionNameVi: "Bom Cảm Tử", MinionHP: 340, MinionDamage: 280,
+		HitboxHalfW: 60, HitboxH: 130, ProximityRange: 165, ProximityDamage: 380,
+		MaxPhases: 3, PhaseThresholds: []int{65, 30}, ShieldHP: 650, RageThreshold: 650,
+		MinionKind: "bombling", MinionNameVi: "Bom Cảm Tử", MinionHP: 290, MinionDamage: 240,
 	},
 	BossFrostEmpress: {
 		ID: BossFrostEmpress, StageNumber: 4, NameVi: "Nữ Hoàng Băng Giá", NameEn: "Frost Empress",
-		MapID: MapIcePeak, MaxHP: 10800, BaseDamage: 295,
+		MapID: MapIcePeak, MaxHP: 9200, BaseDamage: 260,
 		Attack: 245, Defence: 195, BaseGuard: 185, Agility: 125, Lucky: 120, Delay: 1150,
-		HitboxHalfW: 58, HitboxH: 128, ProximityRange: 165,
-		MaxPhases: 3, PhaseThresholds: []int{65, 30}, ShieldHP: 900, RageThreshold: 820,
-		MinionKind: "ice_golem", MinionNameVi: "Người Tuyết Băng", MinionHP: 460, MinionDamage: 175,
+		HitboxHalfW: 58, HitboxH: 128, ProximityRange: 165, ProximityDamage: 390,
+		MaxPhases: 3, PhaseThresholds: []int{65, 30}, ShieldHP: 720, RageThreshold: 700,
+		MinionKind: "ice_golem", MinionNameVi: "Người Tuyết Băng", MinionHP: 400, MinionDamage: 165,
 	},
 	BossSkyDragon: {
 		ID: BossSkyDragon, StageNumber: 5, NameVi: "Hắc Long Hủy Diệt", NameEn: "Sky Dragon",
-		MapID: MapBridge, MaxHP: 12500, BaseDamage: 315,
+		MapID: MapBridge, MaxHP: 10600, BaseDamage: 275,
 		Attack: 265, Defence: 210, BaseGuard: 200, Agility: 130, Lucky: 130, Delay: 1120,
-		HitboxHalfW: 64, HitboxH: 136, ProximityRange: 175,
-		MaxPhases: 3, PhaseThresholds: []int{65, 30}, ShieldHP: 1100, RageThreshold: 900,
-		MinionKind: "fire_wyrm", MinionNameVi: "Tiểu Hỏa Long", MinionHP: 480, MinionDamage: 195,
+		HitboxHalfW: 64, HitboxH: 136, ProximityRange: 175, ProximityDamage: 420,
+		MaxPhases: 3, PhaseThresholds: []int{65, 30}, ShieldHP: 850, RageThreshold: 780,
+		MinionKind: "fire_wyrm", MinionNameVi: "Tiểu Hỏa Long", MinionHP: 380, MinionDamage: 165,
 	},
 }
 

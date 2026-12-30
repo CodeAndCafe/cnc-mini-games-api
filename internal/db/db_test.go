@@ -60,6 +60,47 @@ func TestStandaloneSchemasHaveNoBlogUsersFKAndIncludeTrigramIndexes(t *testing.T
 			t.Errorf("MinigameGunnyV2SchemaSQL missing %q", want)
 		}
 	}
+	if strings.Contains(MinigameBauCuaSchemaSQL, "REFERENCES users(") {
+		t.Fatal("MinigameBauCuaSchemaSQL must NOT have a hard FK to blog users table")
+	}
+	for _, want := range []string{
+		"minigame_baucua_matches",
+		"minigame_baucua_match_players",
+		"minigame_baucua_leaderboard",
+		"verified_result_json",
+		"idx_minigame_baucua_lb_elo",
+		"idx_minigame_baucua_lb_display_name_trgm",
+		"idx_minigame_baucua_lb_username_trgm",
+		"idx_minigame_baucua_mp_player_match",
+	} {
+		if !strings.Contains(MinigameBauCuaSchemaSQL, want) {
+			t.Errorf("MinigameBauCuaSchemaSQL missing %q", want)
+		}
+	}
+	if strings.Contains(MinigameLeaderboardV2SchemaSQL, "REFERENCES users(") {
+		t.Fatal("MinigameLeaderboardV2SchemaSQL must NOT have a hard FK to blog users table")
+	}
+	for _, want := range []string{
+		"idx_minigame_monopoly_lb_display_name_trgm",
+		"idx_minigame_monopoly_lb_username_trgm",
+		"idx_minigame_gunny_lb_display_name_trgm",
+		"idx_minigame_gunny_lb_username_trgm",
+		"total_kills",
+		"pvp_wins",
+		"boss_rush_clears",
+		"classic_vn_wins",
+		"turbo_arcade_wins",
+		"idx_minigame_monopoly_mp_player_match",
+		"idx_minigame_gunny_mp_player_match",
+		"idx_minigame_uno_mp_player_match",
+		"idx_minigame_kittens_mp_player_match",
+		"idx_minigame_bomber_mp_player_match",
+		"idx_minigame_ludo_mp_player_match",
+	} {
+		if !strings.Contains(MinigameLeaderboardV2SchemaSQL, want) {
+			t.Errorf("MinigameLeaderboardV2SchemaSQL missing %q", want)
+		}
+	}
 	for _, want := range []string{
 		"idx_minigame_uno_lb_display_name_trgm",
 		"idx_minigame_uno_lb_username_trgm",
@@ -136,8 +177,8 @@ func TestEnsureSchemaStandalonePostgresIdempotency(t *testing.T) {
 	if err := conn.QueryRow(ctx, "SELECT COUNT(*) FROM schema_migrations").Scan(&migCount); err != nil {
 		t.Fatalf("count schema_migrations: %v", err)
 	}
-	if migCount != 9 {
-		t.Fatalf("schema_migrations count = %d, want 9", migCount)
+	if migCount != 11 {
+		t.Fatalf("schema_migrations count = %d, want 11", migCount)
 	}
 }
 
@@ -261,13 +302,21 @@ func TestEnsureSchemaUpgradesPreExistingSharedBlogDatabase(t *testing.T) {
 		t.Fatalf("existing FK on minigame_guest_profiles should remain untouched: exists=%v err=%v", fkExists, err)
 	}
 
-	// 2. Verify new migration versions recorded AND old 7 migration rows preserved (7 + 9 = 16).
+	// 2. Verify new migration versions recorded AND old 7 migration rows preserved (7 + 11 = 18).
 	var totalMigs int
 	if err := conn.QueryRow(ctx, "SELECT COUNT(*) FROM schema_migrations").Scan(&totalMigs); err != nil {
 		t.Fatalf("count schema_migrations: %v", err)
 	}
-	if totalMigs != 16 {
-		t.Fatalf("schema_migrations count = %d, want 16 (7 legacy + 9 minigame)", totalMigs)
+	if totalMigs != 18 {
+		t.Fatalf("schema_migrations count = %d, want 18 (7 legacy + 11 minigame)", totalMigs)
+	}
+	var bauCuaRecorded bool
+	if err := conn.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE version = $1)", MigrationMinigameBauCuaSchema).Scan(&bauCuaRecorded); err != nil || !bauCuaRecorded {
+		t.Fatalf("baucua migration %q not recorded: %v %v", MigrationMinigameBauCuaSchema, bauCuaRecorded, err)
+	}
+	var leaderboardV2Recorded bool
+	if err := conn.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE version = $1)", MigrationMinigameLeaderboardV2).Scan(&leaderboardV2Recorded); err != nil || !leaderboardV2Recorded {
+		t.Fatalf("leaderboard v2 migration %q not recorded: %v %v", MigrationMinigameLeaderboardV2, leaderboardV2Recorded, err)
 	}
 	var gunnyV2Recorded bool
 	if err := conn.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE version = $1)", MigrationMinigameGunnyV2).Scan(&gunnyV2Recorded); err != nil || !gunnyV2Recorded {
@@ -286,7 +335,7 @@ func TestEnsureSchemaUpgradesPreExistingSharedBlogDatabase(t *testing.T) {
 		t.Fatalf("ludo migration %q not recorded: %v %v", MigrationMinigameLudoSchema, ludoRecorded, err)
 	}
 
-	// 3. Verify verified_result_json exists on ALL 6 match tables.
+	// 3. Verify verified_result_json exists on ALL 7 match tables.
 	for _, tbl := range []string{
 		"minigame_monopoly_matches",
 		"minigame_gunny_matches",
@@ -294,6 +343,7 @@ func TestEnsureSchemaUpgradesPreExistingSharedBlogDatabase(t *testing.T) {
 		"minigame_kittens_matches",
 		"minigame_bomber_matches",
 		"minigame_ludo_matches",
+		"minigame_baucua_matches",
 	} {
 		var hasCol bool
 		if err := conn.QueryRow(ctx, `
@@ -306,22 +356,26 @@ func TestEnsureSchemaUpgradesPreExistingSharedBlogDatabase(t *testing.T) {
 		}
 	}
 
-	// 4. Verify Monopoly official columns were added AND existing official player stats backfilled!
-	var offELO, offBest, offWins, offPeak int
+	// 4. Verify Monopoly official & v2 columns were added AND existing player stats backfilled!
+	var offELO, offBest, offWins, offPeak, monoPeakElo, monoLosses int
 	if err := conn.QueryRow(ctx, `
-		SELECT official_elo, official_best_score, official_wins, official_peak_net_worth
+		SELECT official_elo, official_best_score, official_wins, official_peak_net_worth, peak_elo, losses
 		FROM minigame_monopoly_leaderboard
 		WHERE player_type = 'user' AND player_id = '01900000-0000-7000-8000-000000000001'
-	`).Scan(&offELO, &offBest, &offWins, &offPeak); err != nil {
+	`).Scan(&offELO, &offBest, &offWins, &offPeak, &monoPeakElo, &monoLosses); err != nil {
 		t.Fatalf("query backfilled official columns: %v", err)
 	}
-	if offELO != 1380 || offBest != 42000 || offWins != 4 || offPeak != 38500 {
-		t.Fatalf("unexpected official backfill: elo=%d best=%d wins=%d peak=%d", offELO, offBest, offWins, offPeak)
+	if offELO != 1380 || offBest != 42000 || offWins != 4 || offPeak != 38500 || monoPeakElo != 1380 || monoLosses != 1 {
+		t.Fatalf("unexpected official/v2 backfill: elo=%d best=%d wins=%d peak=%d peakElo=%d losses=%d", offELO, offBest, offWins, offPeak, monoPeakElo, monoLosses)
 	}
 
-	// 5. Verify all new indexes exist (Official Monopoly + UNO/Kittens/Bomber/Ludo indexes).
+	// 5. Verify all new indexes exist (Official Monopoly + UNO/Kittens/Bomber/Ludo + Leaderboard v2 indexes).
 	for _, idx := range []string{
 		"idx_minigame_lb_official_elo",
+		"idx_minigame_monopoly_lb_display_name_trgm",
+		"idx_minigame_monopoly_lb_username_trgm",
+		"idx_minigame_gunny_lb_display_name_trgm",
+		"idx_minigame_gunny_lb_username_trgm",
 		"idx_minigame_uno_lb_display_name_trgm",
 		"idx_minigame_uno_lb_username_trgm",
 		"idx_minigame_kittens_lb_display_name_trgm",
@@ -333,6 +387,16 @@ func TestEnsureSchemaUpgradesPreExistingSharedBlogDatabase(t *testing.T) {
 		"idx_minigame_ludo_lb_display_name_trgm",
 		"idx_minigame_ludo_lb_username_trgm",
 		"idx_minigame_gunny_matches_pve_mode",
+		"idx_minigame_monopoly_mp_player_match",
+		"idx_minigame_gunny_mp_player_match",
+		"idx_minigame_uno_mp_player_match",
+		"idx_minigame_kittens_mp_player_match",
+		"idx_minigame_bomber_mp_player_match",
+		"idx_minigame_ludo_mp_player_match",
+		"idx_minigame_baucua_lb_elo",
+		"idx_minigame_baucua_lb_display_name_trgm",
+		"idx_minigame_baucua_lb_username_trgm",
+		"idx_minigame_baucua_mp_player_match",
 	} {
 		var hasIdx bool
 		if err := conn.QueryRow(ctx, `

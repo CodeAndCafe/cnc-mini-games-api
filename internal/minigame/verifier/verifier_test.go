@@ -1,9 +1,11 @@
 package verifier
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
+	"github.com/CodeAndCafe/cnc-mini-games-api/internal/minigame/baucua"
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/minigame/bomber"
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/minigame/gunny"
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/minigame/kittens"
@@ -352,6 +354,38 @@ func TestVerifyKittensValidAndTampered(t *testing.T) {
 			t.Fatalf("mode %s expected valid kittens result, got %+v", mode, res)
 		}
 		assertDigestDeterministic(t, res)
+
+		// Also verify 10-player Party Pack (2x deck) end-of-match verification across all 3 modes!
+		pls10 := make([]kittens.PlayerConfig, 10)
+		pls10[0] = kittens.PlayerConfig{ID: "p1", PlayerType: kittens.PlayerTypeUser, DisplayName: "PartyHero", AvatarID: kittens.AvatarKing, CurrentELO: 1200}
+		for i := 1; i < 10; i++ {
+			pls10[i] = kittens.PlayerConfig{
+				ID: fmt.Sprintf("bot%d", i), PlayerType: kittens.PlayerTypeBot, DisplayName: fmt.Sprintf("Bot%d", i),
+				AvatarID: kittens.OrderedAvatarIDs[i%len(kittens.OrderedAvatarIDs)], IsAI: true, AIDifficulty: kittens.AIMedium,
+			}
+		}
+		g10, err := kittens.NewGame(kittens.NewGameConfig{
+			MatchID: fmt.Sprintf("match-kit10-%s", mode), RoomCode: "KIT010", Mode: mode, Seed: 1010, Players: pls10,
+		})
+		if err != nil {
+			t.Fatalf("NewGame 10P %s: %v", mode, err)
+		}
+		for i := 1; i < 10; i++ {
+			g10.DiscardPile = append(g10.DiscardPile, g10.Players[i].Hand...)
+			g10.Players[i].Hand = nil
+			g10.Players[i].Alive = false
+			g10.Players[i].Eliminated = true
+			g10.Players[i].EliminatedOrder = i
+			g10.Players[i].EliminatedBy = "exploding_kitten"
+		}
+		g10.WinnerID = "p1"
+		g10.TurnNumber = 48
+		g10.Phase = kittens.PhaseMatchOver
+		g10.FinalStandings = kittens.ComputeFinalStandings(g10)
+		res10 := VerifyKittens(g10, 260, fixedNow())
+		if !res10.IntegrityPassed || !res10.RankedEligible || len(res10.Standings) != 10 {
+			t.Fatalf("10P Party Pack %s verification failed: passed=%v violations=%v", mode, res10.IntegrityPassed, res10.Violations)
+		}
 	}
 
 	// Tampered: duplicate card ID, card count broken, 2 living survivors!
@@ -513,5 +547,64 @@ func TestVerifyLudoMatchValidAndTampered(t *testing.T) {
 	resBad := VerifyLudoMatch(&gBad, 190, fixedNow())
 	if resBad.IntegrityPassed || resBad.RankedEligible || len(resBad.Violations) < 3 {
 		t.Fatalf("expected tampered ludo match to fail >=3 checks, got %+v", resBad)
+	}
+}
+
+func TestVerifyBauCuaMatchAndSoloValidAndTampered(t *testing.T) {
+	g, err := baucua.NewGame("match-bc-1", baucua.ModeClassicTet, 99, []baucua.PlayerConfig{
+		{ID: "p1", SeatIndex: 0, PlayerType: baucua.PlayerTypeUser, DisplayName: "TetHero", CurrentELO: 1200},
+		{ID: "bot1", SeatIndex: 1, PlayerType: baucua.PlayerTypeBot, DisplayName: "Chú Tư Lắc Bát", IsBot: true, BotDifficulty: baucua.AIMedium},
+	})
+	if err != nil {
+		t.Fatalf("NewGame baucua: %v", err)
+	}
+	for r := 1; r <= g.TotalRounds; r++ {
+		_ = g.ApplyAction("p1", baucua.ActionPayload{Type: baucua.ActionBet, Face: baucua.FaceBau, Amount: 100})
+		_ = g.ApplyAction("p1", baucua.ActionPayload{Type: baucua.ActionShakeReveal})
+		if g.Phase == baucua.PhaseReveal {
+			_ = g.ApplyAction("p1", baucua.ActionPayload{Type: baucua.ActionNextRound})
+		}
+	}
+	res := VerifyBauCuaMatch(g, 145, fixedNow())
+	if !res.IntegrityPassed || !res.RankedEligible || res.GameSlug != "baucua" || res.Turns != 8 {
+		t.Fatalf("expected valid baucua result, got %+v", res)
+	}
+	assertDigestDeterministic(t, res)
+
+	// Tampered online match: bot non-zero ELO delta & negative coins
+	gBad := *g
+	gBad.Players = append([]baucua.PlayerState(nil), g.Players...)
+	gBad.FinalStandings = append([]baucua.FinalStanding(nil), g.FinalStandings...)
+	gBad.Players[0].Coins = -50
+	for i := range gBad.FinalStandings {
+		if gBad.FinalStandings[i].IsBot {
+			gBad.FinalStandings[i].EloDelta = 25
+		}
+	}
+	resBad := VerifyBauCuaMatch(&gBad, 145, fixedNow())
+	if resBad.IntegrityPassed || resBad.RankedEligible || len(resBad.Violations) < 2 {
+		t.Fatalf("expected tampered baucua match to fail >=2 checks, got %+v", resBad)
+	}
+
+	// Valid solo verification
+	soloOK := VerifyBauCuaSoloMatch(BauCuaSoloVerifyInput{
+		MatchID: "solo-bc-1", PlayerID: "p1", DisplayName: "TetHero",
+		Mode: baucua.ModeFestivalChaos, PlayerCount: 4, RoundsPlayed: 10, DurationSec: 120,
+		Placement: 1, FinalCoins: 4200, RescuesUsed: 0, RoundsWon: 6, TripleHits: 1, JackpotsWon: 1,
+		EloBefore: 1200, EloAfter: 1222, EloDelta: 22,
+	}, fixedNow())
+	if !soloOK.IntegrityPassed || !soloOK.RankedEligible || soloOK.Outcome != OutcomeWin {
+		t.Fatalf("expected valid solo baucua result, got %+v", soloOK)
+	}
+
+	// Forged solo verification: impossible coins + jackpot in classic_tet + invalid rounds
+	soloBad := VerifyBauCuaSoloMatch(BauCuaSoloVerifyInput{
+		MatchID: "solo-bc-bad", PlayerID: "p1", DisplayName: "Cheater",
+		Mode: baucua.ModeClassicTet, PlayerCount: 4, RoundsPlayed: 3, DurationSec: 0,
+		Placement: 1, FinalCoins: 9999999, RoundsWon: 12, TripleHits: 9, JackpotsWon: 2,
+		EloBefore: 1200, EloAfter: 1350, EloDelta: 150,
+	}, fixedNow())
+	if soloBad.IntegrityPassed || soloBad.RankedEligible || len(soloBad.Violations) < 3 {
+		t.Fatalf("expected forged solo baucua record to fail >=3 checks, got %+v", soloBad)
 	}
 }

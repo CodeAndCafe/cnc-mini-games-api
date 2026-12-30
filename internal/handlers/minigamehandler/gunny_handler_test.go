@@ -365,8 +365,25 @@ func TestGunnyV2FourPlayerPvEThreePlayerFFABossRushAndRematch(t *testing.T) {
 			len(startedPvE.Room.Players), len(startedPvE.Room.GameState.Actors))
 	}
 	bossDTO := startedPvE.Room.GameState.Actors[4]
-	if bossDTO.BossID != gunny.BossMathias || bossDTO.MaxHP != 32712 || bossDTO.BossMaxPhases == nil || *bossDTO.BossMaxPhases != 3 {
-		t.Fatalf("expected 4P Nightmare Mathias (32712 HP, 3 phases), got %+v", bossDTO)
+	if bossDTO.BossID != gunny.BossMathias || bossDTO.MaxHP != 27942 || bossDTO.BossMaxPhases == nil || *bossDTO.BossMaxPhases != 3 {
+		t.Fatalf("expected 4P Nightmare Mathias (27942 HP, 3 phases), got %+v", bossDTO)
+	}
+	// Verify BattleLog entries preserve real historical Turn numbers and DTO carries StatusTicks!
+	pveRM := gunnyManagerForState(st).getRoom(pveRoom.Room.ID)
+	pveRM.mu.Lock()
+	pveRM.Game.StatusTicks = []gunny.StatusTickEvent{{
+		Seq: 1, Turn: pveRM.Game.TurnNumber, ActorID: pveRM.Game.Actors[0].ID,
+		DisplayName: pveRM.Game.Actors[0].DisplayName, Kind: "burn", Damage: 85, NewHP: 915, LabelVi: "Thiêu Đốt (-85 HP)",
+	}}
+	pveRM.Game.TurnNumber += 4
+	dtoAfterTurns := buildGunnyGameStateDTO(pveRM, pveRM.Game, pveRM.Game.Actors[0].ID)
+	pveRM.mu.Unlock()
+	if len(dtoAfterTurns.StatusTicks) != 1 || dtoAfterTurns.StatusTicks[0].Kind != "burn" || dtoAfterTurns.StatusTicks[0].Damage != 85 {
+		t.Fatalf("expected DTO StatusTicks propagated, got %+v", dtoAfterTurns.StatusTicks)
+	}
+	if len(dtoAfterTurns.BattleLog) == 0 || dtoAfterTurns.BattleLog[0].Turn != 1 {
+		t.Fatalf("expected historical BattleLog[0].Turn == 1 (not overwritten by TurnNumber=%d), got %+v",
+			dtoAfterTurns.TurnNumber, dtoAfterTurns.BattleLog)
 	}
 
 	// 2. 3-Player PvP FFA (no 3 -> 4 coercion, auto pvpFormat=ffa, unique teams 1, 2, 3!)

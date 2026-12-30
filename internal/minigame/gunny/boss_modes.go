@@ -6,6 +6,33 @@ import (
 	"strings"
 )
 
+func bossShieldEventInfo(boss *ActorState) (kind string, nameVi string) {
+	if boss != nil {
+		switch boss.BossID {
+		case BossFrostEmpress:
+			return "cryo_shield", "Khiên Băng Giá"
+		case BossSkyDragon:
+			return "dragon_shield", "Giáp Vảy Rồng"
+		case BossMathias:
+			return "magma_shield", "Khiên Dung Nham"
+		}
+	}
+	return "magma_shield", "Khiên Năng Lượng"
+}
+
+func hazardTelegraphSummaryVi(z HazardZone) string {
+	switch z.Kind {
+	case "laser_line":
+		return fmt.Sprintf("Cảnh báo %s (-%d HP): Di chuyển ra khỏi hành lang tia trước lượt Boss sau!", z.Label, z.Damage)
+	case "frost_nova":
+		return fmt.Sprintf("Cảnh báo %s (-%d HP + Đóng Băng 1T + Giảm Thể Lực 1T): Rời khỏi vòng nguy hiểm ngay!", z.Label, z.Damage)
+	case "acid_pool":
+		return fmt.Sprintf("Cảnh báo %s (-%d HP + Thiêu Đốt): Di chuyển khỏi vùng axit trước lượt sau!", z.Label, z.Damage)
+	default:
+		return fmt.Sprintf("Cảnh báo %s (-%d HP + phá hố): Né khỏi vòng đỏ trước lượt Boss sau!", z.Label, z.Damage)
+	}
+}
+
 // SpawnHazardZone registers a telegraphed world-space danger zone and emits a telegraph BossEvent.
 func SpawnHazardZone(g *GameState, z HazardZone, replay *ShotReplay) {
 	if g == nil {
@@ -24,14 +51,17 @@ func SpawnHazardZone(g *GameState, z HazardZone, replay *ShotReplay) {
 	g.HazardZones = append(g.HazardZones, z)
 	if replay != nil {
 		ev := BossEvent{
-			Kind:      "telegraph",
-			Label:     z.Label,
-			X:         intPtr(z.X),
-			Y:         intPtr(z.Y),
-			Radius:    intPtr(z.Radius),
-			Damage:    intPtr(z.Damage),
-			Intensity: "heavy",
-			SfxCue:    "telegraph_alarm",
+			Kind:              "telegraph",
+			Label:             z.Label,
+			X:                 intPtr(z.X),
+			Y:                 intPtr(z.Y),
+			Radius:            intPtr(z.Radius),
+			Damage:            intPtr(z.Damage),
+			Intensity:         "heavy",
+			SfxCue:            "telegraph_alarm",
+			HazardKind:        z.Kind,
+			Reason:            "telegraph_" + z.Kind,
+			MechanicSummaryVi: hazardTelegraphSummaryVi(z),
 		}
 		if z.Width > 0 {
 			ev.Width = intPtr(z.Width)
@@ -70,11 +100,12 @@ func ResolveHazardZonesForOwner(g *GameState, ownerID string, bossIdx int, repla
 		if dmg <= 0 {
 			dmg = 420
 		}
-		tids := make([]string, 0, len(players))
+		hitMap := make(map[string]*HitResult, len(players))
 		craterR := 0
 		evKind := "meteor_impact"
 		sfx := "meteor_crash"
 		intensity := "heavy"
+		summaryVi := fmt.Sprintf("%s rơi trúng vùng nguy hiểm gây -%d HP!", z.Label, dmg)
 
 		switch z.Kind {
 		case "laser_line":
@@ -82,55 +113,71 @@ func ResolveHazardZonesForOwner(g *GameState, ownerID string, bossIdx int, repla
 			sfx = "laser_fire"
 			intensity = "ultimate"
 			craterR = 26
+			summaryVi = fmt.Sprintf("%s quét ngang hành lang gây -%d HP!", z.Label, dmg)
+			if owner != nil && owner.BossID == BossSkyDragon {
+				summaryVi = fmt.Sprintf("%s quét ngang gây -%d HP + Thiêu Đốt 95 HP/lượt (2T)!", z.Label, dmg)
+			} else if owner != nil && owner.BossID == BossFrostEmpress {
+				summaryVi = fmt.Sprintf("%s xuyên thấu gây -%d HP + Giảm Thể Lực (1T)!", z.Label, dmg)
+			}
 			for _, pi := range players {
 				p := &g.Actors[pi]
 				if !p.Alive {
 					continue
 				}
 				if math.Abs(float64(p.Y-z.Y)) <= float64(z.Radius+26) {
-					applyDirectBossDamage(g, owner, p, dmg, "laser")
-					if owner != nil && owner.BossID == BossSkyDragon && p.Alive {
+					hr := applyDirectBossDamageHit(g, owner, p, dmg, "laser_line", z.Label)
+					if owner != nil && owner.BossID == BossSkyDragon && p.Alive && !hr.Thawed {
 						p.Status.BurnTurns = 2
-						p.Status.BurnDamage = 120
+						p.Status.BurnDamage = 95
+						hr.Burned = true
 					}
 					if owner != nil && owner.BossID == BossFrostEmpress && p.Alive {
 						p.Status.FatigueTurns = 1
 					}
-					tids = append(tids, p.ID)
+					cp := hr
+					hitMap[hr.TargetID] = &cp
 				}
 			}
 		case "frost_nova":
-			evKind = "shatter"
+			evKind = "frost_nova"
 			sfx = "boss_quake_heavy"
+			summaryVi = fmt.Sprintf("%s phát nổ gây -%d HP + Đóng Băng 1T + Giảm Thể Lực 1T!", z.Label, dmg)
 			for _, pi := range players {
 				p := &g.Actors[pi]
 				if !p.Alive {
 					continue
 				}
 				if math.Hypot(float64(p.X-z.X), float64(p.Y-z.Y)) <= float64(z.Radius+26) {
-					applyDirectBossDamage(g, owner, p, dmg, "frost_nova")
+					hr := applyDirectBossDamageHit(g, owner, p, dmg, "frost_nova", z.Label)
 					if p.Alive {
-						p.Status.FatigueTurns = 2
-						p.Status.FrozenTurns = maxInt(p.Status.FrozenTurns, 1)
+						p.Status.FatigueTurns = 1
+						if !hr.Thawed {
+							p.Status.FrozenTurns = maxInt(p.Status.FrozenTurns, 1)
+							hr.Froze = true
+						}
 					}
-					tids = append(tids, p.ID)
+					cp := hr
+					hitMap[hr.TargetID] = &cp
 				}
 			}
 		case "acid_pool":
 			evKind = "flame_sweep"
 			sfx = "flame_wave"
+			summaryVi = fmt.Sprintf("%s ăn mòn gây -%d HP + Thiêu Đốt 95 HP/lượt (2T)!", z.Label, dmg)
 			for _, pi := range players {
 				p := &g.Actors[pi]
 				if !p.Alive {
 					continue
 				}
 				if math.Hypot(float64(p.X-z.X), float64(p.Y-z.Y)) <= float64(z.Radius+24) {
-					applyDirectBossDamage(g, owner, p, dmg, "acid")
-					if p.Alive {
+					hr := applyDirectBossDamageHit(g, owner, p, dmg, "acid_pool", z.Label)
+					if p.Alive && !hr.Thawed {
 						p.Status.BurnTurns = 2
 						p.Status.BurnDamage = 95
+						hr.Burned = true
 					}
-					tids = append(tids, p.ID)
+					cp := hr
+					hitMap[hr.TargetID] = &cp
 				}
 			}
 		default: // "meteor" | "lava_pillar"
@@ -144,12 +191,14 @@ func ResolveHazardZonesForOwner(g *GameState, ownerID string, bossIdx int, repla
 					continue
 				}
 				if math.Hypot(float64(p.X-z.X), float64(p.Y-z.Y)) <= float64(z.Radius+24) {
-					applyDirectBossDamage(g, owner, p, dmg, "meteor")
-					if p.Alive && z.Kind == "lava_pillar" {
+					hr := applyDirectBossDamageHit(g, owner, p, dmg, z.Kind, z.Label)
+					if p.Alive && z.Kind == "lava_pillar" && !hr.Thawed {
 						p.Status.BurnTurns = 2
-						p.Status.BurnDamage = 110
+						p.Status.BurnDamage = 95
+						hr.Burned = true
 					}
-					tids = append(tids, p.ID)
+					cp := hr
+					hitMap[hr.TargetID] = &cp
 				}
 			}
 		}
@@ -157,22 +206,32 @@ func ResolveHazardZonesForOwner(g *GameState, ownerID string, bossIdx int, repla
 		if craterR > 0 && g.Terrain != nil {
 			if g.Terrain.DigCrater(z.X, z.Y, craterR) {
 				g.Craters = append(g.Craters, CraterRecord{X: z.X, Y: z.Y, Radius: craterR})
-				hitMap := make(map[string]*HitResult)
 				SettleActorsAfterBlast(g, owner, hitMap)
 			}
 		}
 
+		targetHits := collectSortedHits(hitMap)
+		if len(targetHits) > 0 {
+			g.pushEvent("boss", ownerID,
+				fmt.Sprintf("%s kích nổ trúng %d mục tiêu (-%d HP)!", z.Label, len(targetHits), dmg),
+				fmt.Sprintf("%s detonated hitting %d target(s) (-%d HP)!", z.Label, len(targetHits), dmg))
+		}
+
 		if replay != nil {
 			ev := BossEvent{
-				Kind:      evKind,
-				Label:     fmt.Sprintf("%s kích nổ (-%d HP)!", z.Label, dmg),
-				X:         intPtr(z.X),
-				Y:         intPtr(z.Y),
-				Radius:    intPtr(z.Radius),
-				Damage:    intPtr(dmg),
-				Intensity: intensity,
-				SfxCue:    sfx,
-				TargetIDs: tids,
+				Kind:              evKind,
+				Label:             fmt.Sprintf("%s kích nổ (-%d HP)!", z.Label, dmg),
+				X:                 intPtr(z.X),
+				Y:                 intPtr(z.Y),
+				Radius:            intPtr(z.Radius),
+				Damage:            intPtr(dmg),
+				Intensity:         intensity,
+				SfxCue:            sfx,
+				TargetIDs:         collectTargetIDs(targetHits),
+				HazardKind:        z.Kind,
+				Reason:            z.Kind,
+				MechanicSummaryVi: summaryVi,
+				TargetHits:        targetHits,
 			}
 			if owner != nil && z.Kind == "laser_line" {
 				ev.X = intPtr(owner.X)
@@ -235,26 +294,31 @@ func CheckBossPhaseTransition(g *GameState, bossIdx int, replay *ShotReplay) boo
 				g.WindTenths = ms.WindMaxTenths
 			}
 			g.BossBanner = fmt.Sprintf("GIAI ĐOẠN 2: %s BỘC PHÁ SỨC MẠNH!", strings.ToUpper(boss.DisplayName))
+			shieldKind, shieldName := bossShieldEventInfo(boss)
 			if replay != nil {
 				replay.BossEvents = append(replay.BossEvents, BossEvent{
-					Kind:      "phase_transition",
-					Label:     g.BossBanner,
-					X:         intPtr(bx),
-					Y:         intPtr(by),
-					Phase:     intPtr(2),
-					Intensity: "ultimate",
-					SfxCue:    "boss_roar",
+					Kind:              "phase_transition",
+					Label:             g.BossBanner,
+					X:                 intPtr(bx),
+					Y:                 intPtr(by),
+					Phase:             intPtr(2),
+					Intensity:         "ultimate",
+					SfxCue:            "boss_roar",
+					Reason:            "phase_transition",
+					MechanicSummaryVi: fmt.Sprintf("%s bước sang Giai Đoạn 2: Đảo gió mạnh và mở khóa chiêu nâng cao!", boss.DisplayName),
 				})
 				if boss.BossShieldHP > 0 {
 					replay.BossEvents = append(replay.BossEvents, BossEvent{
-						Kind:      "magma_shield",
-						Label:     fmt.Sprintf("%s kích hoạt Khiên Năng Lượng (%d HP)!", boss.DisplayName, boss.BossShieldHP),
-						X:         intPtr(bx),
-						Y:         intPtr(by),
-						Damage:    intPtr(boss.BossShieldHP),
-						Radius:    intPtr(92),
-						Intensity: "heavy",
-						SfxCue:    "shield_up",
+						Kind:              shieldKind,
+						Label:             fmt.Sprintf("%s kích hoạt %s (%d HP)!", boss.DisplayName, shieldName, boss.BossShieldHP),
+						X:                 intPtr(bx),
+						Y:                 intPtr(by),
+						Damage:            intPtr(boss.BossShieldHP),
+						Radius:            intPtr(92),
+						Intensity:         "heavy",
+						SfxCue:            "shield_up",
+						Reason:            shieldKind,
+						MechanicSummaryVi: fmt.Sprintf("%s hấp thụ %d sát thương trước khi %s mất HP!", shieldName, boss.BossShieldHP, boss.DisplayName),
 					})
 				}
 			}
@@ -269,16 +333,33 @@ func CheckBossPhaseTransition(g *GameState, bossIdx int, replay *ShotReplay) boo
 				}
 			}
 			g.BossBanner = fmt.Sprintf("GIAI ĐOẠN 3: %s CUỒNG NỘ HỦY DIỆT!", strings.ToUpper(boss.DisplayName))
+			shieldKind, shieldName := bossShieldEventInfo(boss)
 			if replay != nil {
 				replay.BossEvents = append(replay.BossEvents, BossEvent{
-					Kind:      "phase_transition",
-					Label:     g.BossBanner,
-					X:         intPtr(bx),
-					Y:         intPtr(by),
-					Phase:     intPtr(3),
-					Intensity: "ultimate",
-					SfxCue:    "boss_roar",
+					Kind:              "phase_transition",
+					Label:             g.BossBanner,
+					X:                 intPtr(bx),
+					Y:                 intPtr(by),
+					Phase:             intPtr(3),
+					Intensity:         "ultimate",
+					SfxCue:            "boss_roar",
+					Reason:            "phase_transition",
+					MechanicSummaryVi: fmt.Sprintf("%s Cuồng Nộ (+20%% sát thương, ra đòn nhanh hơn và tụ lực dày hơn)!", boss.DisplayName),
 				})
+				if boss.BossShieldHP > 0 {
+					replay.BossEvents = append(replay.BossEvents, BossEvent{
+						Kind:              shieldKind,
+						Label:             fmt.Sprintf("%s tái tạo %s (%d HP)!", boss.DisplayName, shieldName, boss.BossShieldHP),
+						X:                 intPtr(bx),
+						Y:                 intPtr(by),
+						Damage:            intPtr(boss.BossShieldHP),
+						Radius:            intPtr(96),
+						Intensity:         "heavy",
+						SfxCue:            "shield_up",
+						Reason:            shieldKind,
+						MechanicSummaryVi: fmt.Sprintf("%s tái tạo (%d HP hấp thụ sát thương) khi bước vào Cuồng Nộ!", shieldName, boss.BossShieldHP),
+					})
+				}
 			}
 			g.pushEvent("boss", boss.ID, g.BossBanner, fmt.Sprintf("%s entered Phase 3 ENRAGE!", boss.DisplayName))
 		}
@@ -364,14 +445,16 @@ func TriggerTimedRaidBerserkWipe(g *GameState) {
 			break
 		}
 	}
-	tids := make([]string, 0, 4)
+	hitMap := make(map[string]*HitResult, 4)
 	for i := range g.Actors {
 		a := &g.Actors[i]
 		if a.Alive && a.Team == 1 && a.Kind == ActorKindPlayer {
-			applyDirectBossDamage(g, boss, a, a.MaxHP*2, "wipe")
-			tids = append(tids, a.ID)
+			hr := applyDirectBossDamageHit(g, boss, a, a.MaxHP*2, "wipe", "Hết Giờ Thần Tốc")
+			cp := hr
+			hitMap[hr.TargetID] = &cp
 		}
 	}
+	targetHits := collectSortedHits(hitMap)
 	banner := "HẾT LƯỢT THẦN TỐC! Boss cuồng nộ quét sạch đội hình!"
 	g.BossBanner = banner
 	bx, by := 800, 450
@@ -389,14 +472,17 @@ func TriggerTimedRaidBerserkWipe(g *GameState) {
 		WindBefore:  float64(g.WindTenths) / 10.0,
 		Projectiles: []ProjectileReplay{},
 		BossEvents: []BossEvent{{
-			Kind:      "rage_wipe",
-			Label:     banner,
-			X:         intPtr(bx),
-			Y:         intPtr(by),
-			Damage:    intPtr(wipeDmg),
-			Intensity: "ultimate",
-			SfxCue:    "calamity_boom",
-			TargetIDs: tids,
+			Kind:              "rage_wipe",
+			Label:             banner,
+			X:                 intPtr(bx),
+			Y:                 intPtr(by),
+			Damage:            intPtr(wipeDmg),
+			Intensity:         "ultimate",
+			SfxCue:            "calamity_boom",
+			TargetIDs:         collectTargetIDs(targetHits),
+			Reason:            "timed_raid_expired",
+			MechanicSummaryVi: "Hết giới hạn lượt Thần Tốc nên Boss kích hoạt đòn quét sạch toàn đội!",
+			TargetHits:        targetHits,
 		}},
 	}
 	g.pushEvent("boss", "", banner, "Timed Raid expired! Boss Berserk Wipe!")

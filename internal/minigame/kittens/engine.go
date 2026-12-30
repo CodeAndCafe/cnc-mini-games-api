@@ -26,8 +26,8 @@ func NewGame(cfg NewGameConfig) (*GameState, error) {
 	}
 	rng := NewRNG(cfg.Seed)
 
-	// 1. Build and shuffle safe base deck (non-hazard, non-defuse).
-	safeDeck := BuildSafeBaseDeck(mode)
+	// 1. Build and shuffle safe base deck (1x for 2..5P, 2x Party Pack for 6..10P).
+	safeDeck := BuildSafeBaseDeckForPlayers(mode, n)
 	ShuffleCards(rng, safeDeck)
 
 	// 2. Deal 7 safe cards + 1 Defuse to each player.

@@ -80,31 +80,38 @@ func (g *GuestProfileDoc) ToJSON(guestToken string) GuestProfileJSON {
 
 // LeaderboardEntry is one ranked row returned by GET /api/minigames/monopoly/leaderboard.
 type LeaderboardEntry struct {
-	Rank                  int     `json:"rank"`
-	PlayerType            string  `json:"playerType"` // "user" | "guest"
-	PlayerID              string  `json:"playerId"`
-	DisplayName           string  `json:"displayName"`
-	Username              *string `json:"username"`
-	AvatarURL             *string `json:"avatarUrl"`
-	AvatarSeed            *string `json:"avatarSeed"`
-	ELO                   int     `json:"elo"`
-	BestScore             int     `json:"bestScore"`
-	TotalScore            int64   `json:"totalScore"`
-	GamesPlayed           int     `json:"gamesPlayed"`
-	OfficialGamesPlayed   int     `json:"officialGamesPlayed"`
-	Wins                  int     `json:"wins"`
-	WinRate               float64 `json:"winRate"`
-	PeakNetWorth          int     `json:"peakNetWorth"`
-	BankruptciesInflicted int     `json:"bankruptciesInflicted"`
-	BestTurnWin           *int    `json:"bestTurnWin"`
-	LastPlayedAt          *string `json:"lastPlayedAt"`
+	Rank                  int      `json:"rank"`
+	PlayerType            string   `json:"playerType"` // "user" | "guest"
+	PlayerID              string   `json:"playerId"`
+	DisplayName           string   `json:"displayName"`
+	Username              *string  `json:"username"`
+	AvatarURL             *string  `json:"avatarUrl"`
+	AvatarSeed            *string  `json:"avatarSeed"`
+	ELO                   int      `json:"elo"`
+	PeakElo               int      `json:"peakElo"`
+	BestScore             int      `json:"bestScore"`
+	TotalScore            int64    `json:"totalScore"`
+	GamesPlayed           int      `json:"gamesPlayed"`
+	OfficialGamesPlayed   int      `json:"officialGamesPlayed"`
+	Wins                  int      `json:"wins"`
+	Losses                int      `json:"losses"`
+	WinRate               float64  `json:"winRate"`
+	PeakNetWorth          int      `json:"peakNetWorth"`
+	BankruptciesInflicted int      `json:"bankruptciesInflicted"`
+	BestTurnWin           *int     `json:"bestTurnWin"`
+	CurrentStreak         int      `json:"currentStreak"`
+	BestStreak            int      `json:"bestStreak"`
+	RankTier              RankTier `json:"rankTier"`
+	LastPlayedAt          *string  `json:"lastPlayedAt"`
 }
 
-// LeaderboardQuery encapsulates validated filter, ruleMode, sort, and pagination parameters.
+// LeaderboardQuery encapsulates validated filter, ruleMode, mode, sort, search, and pagination parameters.
 type LeaderboardQuery struct {
-	Filter   string // "all" | "registered" | "guest"
+	Filter   string // "all" | "registered" | "guest" (accepts "member" alias)
 	RuleMode string // "official" | "all"
-	Sort     string // "elo" | "best_score" | "wins" | "peak_net_worth"
+	Mode     string // "all" | "solo_ai" | "online_pvp" | "online_mixed"
+	Sort     string // "elo" | "best_score" | "wins" | "peak_net_worth" | "best_streak"
+	Search   string
 	Limit    int
 	Offset   int
 }
@@ -112,7 +119,7 @@ type LeaderboardQuery struct {
 // Normalize clamps and validates LeaderboardQuery fields to safe allow-listed values.
 func (q LeaderboardQuery) Normalize() LeaderboardQuery {
 	switch strings.ToLower(strings.TrimSpace(q.Filter)) {
-	case "registered", "user", "users":
+	case "member", "members", "registered", "user", "users":
 		q.Filter = "registered"
 	case "guest", "guests":
 		q.Filter = "guest"
@@ -125,6 +132,16 @@ func (q LeaderboardQuery) Normalize() LeaderboardQuery {
 	default:
 		q.RuleMode = "official"
 	}
+	switch strings.ToLower(strings.TrimSpace(q.Mode)) {
+	case "solo_ai", "solo":
+		q.Mode = "solo_ai"
+	case "online_pvp", "online", "pvp":
+		q.Mode = "online_pvp"
+	case "online_mixed", "mixed":
+		q.Mode = "online_mixed"
+	default:
+		q.Mode = "all"
+	}
 	switch strings.ToLower(strings.TrimSpace(q.Sort)) {
 	case "best_score", "score":
 		q.Sort = "best_score"
@@ -132,8 +149,14 @@ func (q LeaderboardQuery) Normalize() LeaderboardQuery {
 		q.Sort = "wins"
 	case "peak_net_worth", "net_worth":
 		q.Sort = "peak_net_worth"
+	case "best_streak", "streak":
+		q.Sort = "best_streak"
 	default:
 		q.Sort = "elo"
+	}
+	q.Search = strings.TrimSpace(q.Search)
+	if len([]rune(q.Search)) > 48 {
+		q.Search = string([]rune(q.Search)[:48])
 	}
 	if q.Limit <= 0 {
 		q.Limit = DefaultLeaderboardSize
@@ -149,7 +172,7 @@ func (q LeaderboardQuery) Normalize() LeaderboardQuery {
 
 // CacheSignature returns a deterministic key string for Valkey caching.
 func (q LeaderboardQuery) CacheSignature() string {
-	return fmt.Sprintf("%s|%s|%s|%d|%d", q.Filter, q.RuleMode, q.Sort, q.Limit, q.Offset)
+	return fmt.Sprintf("%s|%s|%s|%s|%s|%d|%d", q.Filter, q.RuleMode, q.Mode, q.Sort, strings.ToLower(q.Search), q.Limit, q.Offset)
 }
 
 // LeaderboardPage is the cacheable shared page of leaderboard entries.
@@ -160,7 +183,9 @@ type LeaderboardPage struct {
 	Offset   int                `json:"offset"`
 	Filter   string             `json:"filter"`
 	RuleMode string             `json:"ruleMode"`
+	Mode     string             `json:"mode"`
 	Sort     string             `json:"sort"`
+	Search   string             `json:"search,omitempty"`
 }
 
 // LeaderboardResponse is the full JSON envelope returned to clients (with per-viewer myEntry).
@@ -171,7 +196,9 @@ type LeaderboardResponse struct {
 	Offset   int                `json:"offset"`
 	Filter   string             `json:"filter"`
 	RuleMode string             `json:"ruleMode"`
+	Mode     string             `json:"mode"`
 	Sort     string             `json:"sort"`
+	Search   string             `json:"search,omitempty"`
 	MyEntry  *LeaderboardEntry  `json:"myEntry"`
 }
 

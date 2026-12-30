@@ -297,6 +297,7 @@ func claimKittensGuestInTx(
 			     )::numeric / GREATEST(minigame_kittens_leaderboard.matches_played + EXCLUDED.matches_played, 1))::int),
 			     peak_elo = GREATEST(
 			         minigame_kittens_leaderboard.peak_elo,
+			         EXCLUDED.peak_elo,
 			         ROUND((
 			             minigame_kittens_leaderboard.elo_rating * GREATEST(minigame_kittens_leaderboard.matches_played, 1) +
 			             EXCLUDED.elo_rating * GREATEST(EXCLUDED.matches_played, 1)
@@ -340,6 +341,23 @@ func claimKittensGuestInTx(
 	return kMerged, nil
 }
 
+func kittensModeFilterClause(mode string) string {
+	switch mode {
+	case "classic", "imploding", "chaos":
+		winCol := mode + "_wins"
+		return fmt.Sprintf(`(%s > 0 OR EXISTS (
+			SELECT 1
+			FROM minigame_kittens_match_players mp
+			JOIN minigame_kittens_matches m ON m.id = mp.match_id
+			WHERE mp.player_type = minigame_kittens_leaderboard.player_type
+			  AND mp.player_id = minigame_kittens_leaderboard.player_id
+			  AND m.mode = '%s'
+		))`, winCol, mode)
+	default:
+		return ""
+	}
+}
+
 func kittensLeaderboardWhereAndOrder(params KittensLeaderboardQuery, argStart int) (whereClause string, orderClause string, args []any) {
 	whereParts := []string{"matches_played > 0"}
 	switch params.Filter {
@@ -348,13 +366,8 @@ func kittensLeaderboardWhereAndOrder(params KittensLeaderboardQuery, argStart in
 	case "guest":
 		whereParts = append(whereParts, "player_type = 'guest'")
 	}
-	switch params.Mode {
-	case "classic":
-		whereParts = append(whereParts, "classic_wins > 0")
-	case "imploding":
-		whereParts = append(whereParts, "imploding_wins > 0")
-	case "chaos":
-		whereParts = append(whereParts, "chaos_wins > 0")
+	if modeCond := kittensModeFilterClause(params.Mode); modeCond != "" {
+		whereParts = append(whereParts, modeCond)
 	}
 	if params.Search != "" {
 		whereParts = append(whereParts, fmt.Sprintf("(display_name ILIKE $%d ESCAPE '\\' OR username ILIKE $%d ESCAPE '\\')", argStart, argStart))
@@ -371,6 +384,8 @@ func kittensLeaderboardWhereAndOrder(params KittensLeaderboardQuery, argStart in
 		orderClause = "defuses_used DESC, elo_rating DESC, player_id ASC"
 	case "nopes_played":
 		orderClause = "nopes_played DESC, elo_rating DESC, player_id ASC"
+	case "combos_played":
+		orderClause = "combos_played DESC, elo_rating DESC, player_id ASC"
 	case "best_streak":
 		orderClause = "best_streak DESC, elo_rating DESC, player_id ASC"
 	default:
@@ -417,6 +432,7 @@ func scanKittensLeaderboardRow(row pgx.Row, rank int) (KittensLeaderboardEntry, 
 		e.LastPlayedAt = &formatted
 	}
 	e.WinRate = computeWinRate(e.Wins, e.MatchesPlayed)
+	e.RankTier = ComputeRankTier(e.EloRating)
 	return e, nil
 }
 
@@ -502,17 +518,17 @@ func QueryMyKittensLeaderboardEntry(
 		return nil, nil
 	}
 
-	row := q.QueryRow(
-		ctx,
-		`SELECT player_type, player_id, display_name, username, avatar_seed, avatar_url,
+	mySQL := `SELECT player_type, player_id, display_name, username, avatar_seed, avatar_url,
 		        elo_rating, peak_elo, matches_played, wins, losses,
 		        classic_wins, imploding_wins, chaos_wins,
 		        defuses_used, nopes_played, combos_played,
 		        current_streak, best_streak, last_played_at
 		 FROM minigame_kittens_leaderboard
-		 WHERE player_type = $1 AND player_id = $2`,
-		playerType, playerID,
-	)
+		 WHERE player_type = $1 AND player_id = $2`
+	if modeCond := kittensModeFilterClause(params.Mode); modeCond != "" {
+		mySQL += " AND " + modeCond
+	}
+	row := q.QueryRow(ctx, mySQL, playerType, playerID)
 	entry, err := scanKittensLeaderboardRow(row, 1)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -521,15 +537,6 @@ func QueryMyKittensLeaderboardEntry(
 		return nil, apperr.FromError(err)
 	}
 	if entry.MatchesPlayed <= 0 {
-		return nil, nil
-	}
-	if params.Mode == "classic" && entry.ClassicWins <= 0 {
-		return nil, nil
-	}
-	if params.Mode == "imploding" && entry.ImplodingWins <= 0 {
-		return nil, nil
-	}
-	if params.Mode == "chaos" && entry.ChaosWins <= 0 {
 		return nil, nil
 	}
 
@@ -552,6 +559,9 @@ func QueryMyKittensLeaderboardEntry(
 	case "nopes_played":
 		rankCond = "(nopes_played > $1 OR (nopes_played = $1 AND elo_rating > $2) OR (nopes_played = $1 AND elo_rating = $2 AND player_id < $3))"
 		args = []any{entry.NopesPlayed, entry.EloRating, playerID}
+	case "combos_played":
+		rankCond = "(combos_played > $1 OR (combos_played = $1 AND elo_rating > $2) OR (combos_played = $1 AND elo_rating = $2 AND player_id < $3))"
+		args = []any{entry.CombosPlayed, entry.EloRating, playerID}
 	case "best_streak":
 		rankCond = "(best_streak > $1 OR (best_streak = $1 AND elo_rating > $2) OR (best_streak = $1 AND elo_rating = $2 AND player_id < $3))"
 		args = []any{entry.BestStreak, entry.EloRating, playerID}

@@ -68,11 +68,13 @@ func TestBuildAppHandlerRegistersAllMinigameRoutesAndGroups(t *testing.T) {
 		{http.MethodGet, "/api/users/profile", "json_api_routes"},
 		{http.MethodGet, "/api/auth/me", "json_api_routes"},
 
-		// Shared guest-session
+		// Shared guest-session & unified 7-game Arcade Hall of Fame
 		{http.MethodPost, "/api/minigames/guest-session", "json_api_routes"},
 		{http.MethodGet, "/api/minigames/guest-session", "json_api_routes"},
 		{http.MethodPatch, "/api/minigames/guest-session", "json_api_routes"},
 		{http.MethodPost, "/api/minigames/guest-session/claim", "json_api_routes"},
+		{http.MethodGet, "/api/minigames/leaderboard", "json_api_routes"},
+		{http.MethodGet, "/api/minigames/profile/ranks", "json_api_routes"},
 
 		// Monopoly
 		{http.MethodGet, "/api/minigames/monopoly/rooms", "json_api_routes"},
@@ -161,13 +163,30 @@ func TestBuildAppHandlerRegistersAllMinigameRoutesAndGroups(t *testing.T) {
 		{http.MethodGet, "/api/minigames/ludo/leaderboard", "json_api_routes"},
 		{http.MethodGet, "/api/minigames/ludo/history", "json_api_routes"},
 
-		// SSE routes (all 6 games)
+		// Bau Cua Tom Ca 3D
+		{http.MethodGet, "/api/minigames/baucua/rooms", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/baucua/rooms", "json_api_routes"},
+		{http.MethodGet, "/api/minigames/baucua/rooms/ABC123", "json_api_routes"},
+		{http.MethodDelete, "/api/minigames/baucua/rooms/ABC123", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/baucua/rooms/ABC123/join", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/baucua/rooms/ABC123/leave", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/baucua/rooms/ABC123/ready", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/baucua/rooms/ABC123/config", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/baucua/rooms/ABC123/start", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/baucua/rooms/ABC123/action", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/baucua/rooms/ABC123/rematch", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/baucua/solo/record", "json_api_routes"},
+		{http.MethodGet, "/api/minigames/baucua/leaderboard", "json_api_routes"},
+		{http.MethodGet, "/api/minigames/baucua/history", "json_api_routes"},
+
+		// SSE routes (all 7 games)
 		{http.MethodGet, "/api/minigames/monopoly/rooms/ABC123/stream", "sse_routes"},
 		{http.MethodGet, "/api/minigames/gunny/rooms/ABC123/stream", "sse_routes"},
 		{http.MethodGet, "/api/minigames/uno/rooms/ABC123/stream", "sse_routes"},
 		{http.MethodGet, "/api/minigames/kittens/rooms/ABC123/stream", "sse_routes"},
 		{http.MethodGet, "/api/minigames/bomber/rooms/ABC123/stream", "sse_routes"},
 		{http.MethodGet, "/api/minigames/ludo/rooms/ABC123/stream", "sse_routes"},
+		{http.MethodGet, "/api/minigames/baucua/rooms/ABC123/stream", "sse_routes"},
 	}
 
 	for _, tc := range cases {

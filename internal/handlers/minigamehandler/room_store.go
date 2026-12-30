@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -461,7 +462,7 @@ func persistCompletedMatchIfNeeded(ctx context.Context, st *state.AppState, mgr 
 			return
 		}
 		rm.MatchPersisted = true
-		redisclient.BumpVersion(ctx, st.Redis, redisclient.KeyMinigameLeaderboardVersion)
+		bumpGameLeaderboardVersion(ctx, st, redisclient.KeyMinigameLeaderboardVersion)
 		return
 	}
 	mgr.recordMemMatch(rec)
@@ -528,9 +529,16 @@ func (m *RoomManager) claimMemGuestToUser(guestID uuid.UUID, reg CallerIdentity)
 		if uRow, hasU := m.memLB[uKey]; hasU {
 			uRow.entry.ELO = weightedMergeELO(uRow.entry.ELO, uRow.entry.GamesPlayed, gRow.entry.ELO, gRow.entry.GamesPlayed, monopoly.MinELO)
 			uRow.officialELO = weightedMergeELO(uRow.officialELO, uRow.entry.OfficialGamesPlayed, gRow.officialELO, gRow.entry.OfficialGamesPlayed, monopoly.MinELO)
+			if gRow.entry.PeakElo > uRow.entry.PeakElo {
+				uRow.entry.PeakElo = gRow.entry.PeakElo
+			}
+			if uRow.entry.ELO > uRow.entry.PeakElo {
+				uRow.entry.PeakElo = uRow.entry.ELO
+			}
 			uRow.entry.GamesPlayed += gRow.entry.GamesPlayed
 			uRow.entry.OfficialGamesPlayed += gRow.entry.OfficialGamesPlayed
 			uRow.entry.Wins += gRow.entry.Wins
+			uRow.entry.Losses += gRow.entry.Losses
 			uRow.officialWins += gRow.officialWins
 			uRow.entry.TotalScore += gRow.entry.TotalScore
 			if gRow.entry.BestScore > uRow.entry.BestScore {
@@ -544,6 +552,9 @@ func (m *RoomManager) claimMemGuestToUser(guestID uuid.UUID, reg CallerIdentity)
 			}
 			if gRow.officialPeakNetWorth > uRow.officialPeakNetWorth {
 				uRow.officialPeakNetWorth = gRow.officialPeakNetWorth
+			}
+			if gRow.entry.BestStreak > uRow.entry.BestStreak {
+				uRow.entry.BestStreak = gRow.entry.BestStreak
 			}
 			uRow.entry.WinRate = math.Round((float64(uRow.entry.Wins)/float64(uRow.entry.GamesPlayed))*1000) / 10
 		} else {
@@ -587,6 +598,7 @@ func (m *RoomManager) recordMemMatch(rec mgmodel.MatchRecordInput) {
 					AvatarURL:   optStringPtr(pl.AvatarURL),
 					AvatarSeed:  optStringPtr(pl.AvatarSeed),
 					ELO:         1200,
+					PeakElo:     1200,
 				},
 				officialELO: 1200,
 			}
@@ -597,12 +609,18 @@ func (m *RoomManager) recordMemMatch(rec mgmodel.MatchRecordInput) {
 		if row.entry.ELO < monopoly.MinELO {
 			row.entry.ELO = monopoly.MinELO
 		}
+		if row.entry.ELO > row.entry.PeakElo {
+			row.entry.PeakElo = row.entry.ELO
+		}
 		row.entry.GamesPlayed++
 		if rec.RuleMode == "official" {
 			row.entry.OfficialGamesPlayed++
 			row.officialELO += pl.EloDelta
 			if row.officialELO < monopoly.MinELO {
 				row.officialELO = monopoly.MinELO
+			}
+			if row.officialELO > row.entry.PeakElo {
+				row.entry.PeakElo = row.officialELO
 			}
 			if pl.Placement == 1 {
 				row.officialWins++
@@ -616,10 +634,17 @@ func (m *RoomManager) recordMemMatch(rec mgmodel.MatchRecordInput) {
 		}
 		if pl.Placement == 1 {
 			row.entry.Wins++
+			row.entry.CurrentStreak++
+			if row.entry.CurrentStreak > row.entry.BestStreak {
+				row.entry.BestStreak = row.entry.CurrentStreak
+			}
 			if rec.TotalTurns > 0 && (row.entry.BestTurnWin == nil || rec.TotalTurns < *row.entry.BestTurnWin) {
 				t := rec.TotalTurns
 				row.entry.BestTurnWin = &t
 			}
+		} else {
+			row.entry.Losses++
+			row.entry.CurrentStreak = 0
 		}
 		if pl.Score > row.entry.BestScore {
 			row.entry.BestScore = pl.Score
@@ -655,9 +680,10 @@ func (m *RoomManager) recordMemMatch(rec mgmodel.MatchRecordInput) {
 
 func (m *RoomManager) queryMemLeaderboard(params mgmodel.LeaderboardQuery, caller *CallerIdentity) mgmodel.LeaderboardResponse {
 	p := params.Normalize()
+	searchLower := strings.ToLower(p.Search)
 	m.memMu.RLock()
-	rows := make([]mgmodel.LeaderboardEntry, 0, len(m.memLB))
-	for _, r := range m.memLB {
+	allEligible := make([]mgmodel.LeaderboardEntry, 0, len(m.memLB))
+	for key, r := range m.memLB {
 		e := r.entry
 		if p.RuleMode == "official" {
 			if e.OfficialGamesPlayed <= 0 {
@@ -668,20 +694,40 @@ func (m *RoomManager) queryMemLeaderboard(params mgmodel.LeaderboardQuery, calle
 			e.Wins = r.officialWins
 			e.PeakNetWorth = r.officialPeakNetWorth
 			e.GamesPlayed = e.OfficialGamesPlayed
+			e.Losses = e.GamesPlayed - e.Wins
+			if e.Losses < 0 {
+				e.Losses = 0
+			}
 			e.WinRate = math.Round((float64(e.Wins)/float64(e.GamesPlayed))*1000) / 10
 		}
+		if e.PeakElo < e.ELO {
+			e.PeakElo = e.ELO
+		}
+		e.RankTier = mgmodel.ComputeRankTier(e.ELO)
 		if p.Filter == "registered" && e.PlayerType != "user" {
 			continue
 		}
 		if p.Filter == "guest" && e.PlayerType != "guest" {
 			continue
 		}
-		rows = append(rows, e)
+		if p.Mode != "all" {
+			hasMode := false
+			for _, h := range m.memHistory[key] {
+				if h.Mode == p.Mode || (p.Mode == "online_pvp" && h.Mode == "online") {
+					hasMode = true
+					break
+				}
+			}
+			if !hasMode {
+				continue
+			}
+		}
+		allEligible = append(allEligible, e)
 	}
 	m.memMu.RUnlock()
 
-	sort.Slice(rows, func(i, j int) bool {
-		a, b := rows[i], rows[j]
+	sort.Slice(allEligible, func(i, j int) bool {
+		a, b := allEligible[i], allEligible[j]
 		switch p.Sort {
 		case "best_score":
 			if a.BestScore != b.BestScore {
@@ -695,6 +741,10 @@ func (m *RoomManager) queryMemLeaderboard(params mgmodel.LeaderboardQuery, calle
 			if a.PeakNetWorth != b.PeakNetWorth {
 				return a.PeakNetWorth > b.PeakNetWorth
 			}
+		case "best_streak":
+			if a.BestStreak != b.BestStreak {
+				return a.BestStreak > b.BestStreak
+			}
 		}
 		if a.ELO != b.ELO {
 			return a.ELO > b.ELO
@@ -706,12 +756,21 @@ func (m *RoomManager) queryMemLeaderboard(params mgmodel.LeaderboardQuery, calle
 	})
 
 	var myEntry *mgmodel.LeaderboardEntry
-	for idx := range rows {
-		rows[idx].Rank = idx + 1
-		if caller != nil && rows[idx].PlayerType == caller.PlayerType && rows[idx].PlayerID == caller.PlayerID.String() {
-			cp := rows[idx]
+	rows := make([]mgmodel.LeaderboardEntry, 0, len(allEligible))
+	for idx := range allEligible {
+		allEligible[idx].Rank = idx + 1
+		if caller != nil && allEligible[idx].PlayerType == caller.PlayerType && allEligible[idx].PlayerID == caller.PlayerID.String() {
+			cp := allEligible[idx]
 			myEntry = &cp
 		}
+		if searchLower != "" {
+			nameMatch := strings.Contains(strings.ToLower(allEligible[idx].DisplayName), searchLower)
+			userMatch := allEligible[idx].Username != nil && strings.Contains(strings.ToLower(*allEligible[idx].Username), searchLower)
+			if !nameMatch && !userMatch {
+				continue
+			}
+		}
+		rows = append(rows, allEligible[idx])
 	}
 
 	total := len(rows)
@@ -730,7 +789,9 @@ func (m *RoomManager) queryMemLeaderboard(params mgmodel.LeaderboardQuery, calle
 		Offset:   p.Offset,
 		Filter:   p.Filter,
 		RuleMode: p.RuleMode,
+		Mode:     p.Mode,
 		Sort:     p.Sort,
+		Search:   p.Search,
 		MyEntry:  myEntry,
 	}
 }

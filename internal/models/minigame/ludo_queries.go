@@ -134,9 +134,16 @@ func RecordCompletedLudoMatch(ctx context.Context, pool *pgxpool.Pool, rec LudoM
 
 		winInc := 0
 		lossInc := 1
+		classicVNWin := 0
+		turboArcadeWin := 0
 		if pl.Placement == 1 {
 			winInc = 1
 			lossInc = 0
+			if mode == "turbo_arcade" {
+				turboArcadeWin = 1
+			} else {
+				classicVNWin = 1
+			}
 		}
 		initialELO := pl.EloAfter
 		if initialELO <= 0 {
@@ -155,26 +162,28 @@ func RecordCompletedLudoMatch(ctx context.Context, pool *pgxpool.Pool, rec LudoM
 			`INSERT INTO minigame_ludo_leaderboard (
 			     player_type, player_id, display_name, username, avatar_seed, avatar_url,
 			     elo_rating, peak_elo, matches_played, wins, losses,
-			     total_captures, total_horses_finished, best_score,
+			     total_captures, total_horses_finished, classic_vn_wins, turbo_arcade_wins, best_score,
 			     current_streak, best_streak, last_played_at, updated_at
 			 ) VALUES (
 			     $1, $2, $3, $4, $5, $6,
 			     $7, $8, 1, $9, $10,
-			     $11, $12, $13,
-			     $9, $9, $14, NOW()
+			     $11, $12, $13, $14, $15,
+			     $9, $9, $16, NOW()
 			 )
 			 ON CONFLICT (player_type, player_id) DO UPDATE SET
 			     display_name = EXCLUDED.display_name,
 			     username = CASE WHEN EXCLUDED.username <> '' THEN EXCLUDED.username ELSE minigame_ludo_leaderboard.username END,
 			     avatar_seed = CASE WHEN EXCLUDED.avatar_seed <> '' THEN EXCLUDED.avatar_seed ELSE minigame_ludo_leaderboard.avatar_seed END,
 			     avatar_url = CASE WHEN EXCLUDED.avatar_url <> '' THEN EXCLUDED.avatar_url ELSE minigame_ludo_leaderboard.avatar_url END,
-			     elo_rating = GREATEST(100, minigame_ludo_leaderboard.elo_rating + $15),
-			     peak_elo = GREATEST(minigame_ludo_leaderboard.peak_elo, GREATEST(100, minigame_ludo_leaderboard.elo_rating + $15)),
+			     elo_rating = GREATEST(100, minigame_ludo_leaderboard.elo_rating + $17),
+			     peak_elo = GREATEST(minigame_ludo_leaderboard.peak_elo, GREATEST(100, minigame_ludo_leaderboard.elo_rating + $17)),
 			     matches_played = minigame_ludo_leaderboard.matches_played + 1,
 			     wins = minigame_ludo_leaderboard.wins + EXCLUDED.wins,
 			     losses = minigame_ludo_leaderboard.losses + EXCLUDED.losses,
 			     total_captures = minigame_ludo_leaderboard.total_captures + EXCLUDED.total_captures,
 			     total_horses_finished = minigame_ludo_leaderboard.total_horses_finished + EXCLUDED.total_horses_finished,
+			     classic_vn_wins = minigame_ludo_leaderboard.classic_vn_wins + EXCLUDED.classic_vn_wins,
+			     turbo_arcade_wins = minigame_ludo_leaderboard.turbo_arcade_wins + EXCLUDED.turbo_arcade_wins,
 			     best_score = GREATEST(minigame_ludo_leaderboard.best_score, EXCLUDED.best_score),
 			     current_streak = CASE WHEN EXCLUDED.wins > 0 THEN minigame_ludo_leaderboard.current_streak + 1 ELSE 0 END,
 			     best_streak = GREATEST(
@@ -185,7 +194,7 @@ func RecordCompletedLudoMatch(ctx context.Context, pool *pgxpool.Pool, rec LudoM
 			     updated_at = NOW()`,
 			pl.PlayerType, *pl.PlayerID, pl.DisplayName, pl.Username, pl.AvatarSeed, pl.AvatarURL,
 			initialELO, initialPeak, winInc, lossInc,
-			pl.Captures, pl.HorsesFinished, pl.Score,
+			pl.Captures, pl.HorsesFinished, classicVNWin, turboArcadeWin, pl.Score,
 			rec.FinishedAt.UTC(), pl.EloDelta,
 		); err != nil {
 			return apperr.FromError(err)
@@ -241,22 +250,22 @@ func claimLudoGuestInTx(
 	}
 
 	var (
-		lELO, lPeak, lMatches, lWins, lLosses int
-		lCaptures, lHorses, lBestScore        int
-		lCurStreak, lBestStreak               int
-		lLastPlayed                           time.Time
+		lELO, lPeak, lMatches, lWins, lLosses                    int
+		lCaptures, lHorses, lClassicWins, lTurboWins, lBestScore int
+		lCurStreak, lBestStreak                                  int
+		lLastPlayed                                              time.Time
 	)
 	lbErr := tx.QueryRow(
 		ctx,
 		`SELECT elo_rating, peak_elo, matches_played, wins, losses,
-		        total_captures, total_horses_finished, best_score,
+		        total_captures, total_horses_finished, classic_vn_wins, turbo_arcade_wins, best_score,
 		        current_streak, best_streak, last_played_at
 		 FROM minigame_ludo_leaderboard
 		 WHERE player_type = 'guest' AND player_id = $1 FOR UPDATE`,
 		guestID,
 	).Scan(
 		&lELO, &lPeak, &lMatches, &lWins, &lLosses,
-		&lCaptures, &lHorses, &lBestScore,
+		&lCaptures, &lHorses, &lClassicWins, &lTurboWins, &lBestScore,
 		&lCurStreak, &lBestStreak, &lLastPlayed,
 	)
 	if lbErr == nil {
@@ -268,13 +277,13 @@ func claimLudoGuestInTx(
 			`INSERT INTO minigame_ludo_leaderboard (
 			     player_type, player_id, display_name, username, avatar_seed, avatar_url,
 			     elo_rating, peak_elo, matches_played, wins, losses,
-			     total_captures, total_horses_finished, best_score,
+			     total_captures, total_horses_finished, classic_vn_wins, turbo_arcade_wins, best_score,
 			     current_streak, best_streak, last_played_at, updated_at
 			 ) VALUES (
 			     'user', $1, $2, $3, '', $4,
 			     $5, $6, $7, $8, $9,
-			     $10, $11, $12,
-			     $13, $14, $15, NOW()
+			     $10, $11, $12, $13, $14,
+			     $15, $16, $17, NOW()
 			 )
 			 ON CONFLICT (player_type, player_id) DO UPDATE SET
 			     display_name = EXCLUDED.display_name,
@@ -297,6 +306,8 @@ func claimLudoGuestInTx(
 			     losses = minigame_ludo_leaderboard.losses + EXCLUDED.losses,
 			     total_captures = minigame_ludo_leaderboard.total_captures + EXCLUDED.total_captures,
 			     total_horses_finished = minigame_ludo_leaderboard.total_horses_finished + EXCLUDED.total_horses_finished,
+			     classic_vn_wins = minigame_ludo_leaderboard.classic_vn_wins + EXCLUDED.classic_vn_wins,
+			     turbo_arcade_wins = minigame_ludo_leaderboard.turbo_arcade_wins + EXCLUDED.turbo_arcade_wins,
 			     best_score = GREATEST(minigame_ludo_leaderboard.best_score, EXCLUDED.best_score),
 			     current_streak = CASE
 			         WHEN EXCLUDED.last_played_at > minigame_ludo_leaderboard.last_played_at THEN EXCLUDED.current_streak
@@ -307,7 +318,7 @@ func claimLudoGuestInTx(
 			     updated_at = NOW()`,
 			userID, displayName, username, avatarURL,
 			lELO, lPeak, lMatches, lWins, lLosses,
-			lCaptures, lHorses, lBestScore,
+			lCaptures, lHorses, lClassicWins, lTurboWins, lBestScore,
 			lCurStreak, lBestStreak, lLastPlayed,
 		)
 		if err != nil {
@@ -368,8 +379,7 @@ func ludoLeaderboardWhereClause(params LudoLeaderboardQuery) (string, []any) {
 		))
 	}
 	if params.Search != "" {
-		escaped := escapeLikePattern(params.Search)
-		args = append(args, "%"+escaped+"%")
+		args = append(args, escapeLikePattern(params.Search))
 		placeholder := fmt.Sprintf("$%d", len(args))
 		conds = append(conds, fmt.Sprintf("(display_name ILIKE %s ESCAPE '\\' OR username ILIKE %s ESCAPE '\\')", placeholder, placeholder))
 	}
@@ -388,7 +398,7 @@ func scanLudoLeaderboardRow(row pgx.Row, rank int) (LudoLeaderboardEntry, error)
 	err := row.Scan(
 		&e.PlayerType, &pid, &e.DisplayName, &username, &avatarSeed, &avatarURL,
 		&e.EloRating, &e.PeakElo, &e.MatchesPlayed, &e.Wins, &e.Losses,
-		&e.TotalCaptures, &e.TotalHorsesFinished, &e.BestScore,
+		&e.TotalCaptures, &e.TotalHorsesFinished, &e.ClassicVNWins, &e.TurboArcadeWins, &e.BestScore,
 		&e.CurrentStreak, &e.BestStreak, &lastPlayedAt,
 	)
 	if err != nil {
@@ -413,12 +423,13 @@ func scanLudoLeaderboardRow(row pgx.Row, rank int) (LudoLeaderboardEntry, error)
 		e.LastPlayedAt = &formatted
 	}
 	e.WinRate = computeWinRate(e.Wins, e.MatchesPlayed)
+	e.RankTier = ComputeRankTier(e.EloRating)
 	return e, nil
 }
 
 const ludoLeaderboardSelectCols = `player_type, player_id, display_name, username, avatar_seed, avatar_url,
 	elo_rating, peak_elo, matches_played, wins, losses,
-	total_captures, total_horses_finished, best_score,
+	total_captures, total_horses_finished, classic_vn_wins, turbo_arcade_wins, best_score,
 	current_streak, best_streak, last_played_at`
 
 // QueryLudoLeaderboard returns a paginated, filtered, sorted Ludo leaderboard page.
