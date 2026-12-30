@@ -321,9 +321,11 @@ func (g *GameState) applyMove(act ActionPayload) error {
 		h.Location = last.Location
 		h.TrackPos = last.TrackPos
 		h.HomeRank = last.HomeRank
-		h.Steps += mv.DieValue
 		if h.Location == LocationHome {
+			h.Steps = (TrackLength - 1) + h.HomeRank
 			h.Shielded = false
+		} else {
+			h.Steps += mv.DieValue
 		}
 		g.emitEvent(GameEvent{
 			Type:       "horse_hop",
@@ -334,8 +336,10 @@ func (g *GameState) applyMove(act ActionPayload) error {
 		})
 	}
 
-	// 3. Resolve pass-through sweep & landing captures along every traversed outer-track cell.
-	g.resolvePathCaptures(g.CurrentTurnSeat, mv.HorseIndex, mv.Path)
+	// 3. Resolve exact landing capture ONLY on single-die or spawn-deploy moves (never pass-through, never combined).
+	if (mv.ActionType == MoveDie || mv.ActionType == MoveDeploy) && h.Location == LocationTrack {
+		g.resolveCaptureAtTrackCell(g.CurrentTurnSeat, mv.HorseIndex, h.TrackPos)
+	}
 
 	// 4. Resolve Turbo special tiles (Boost +3 and Lucky Mystery).
 	if g.Mode == ModeTurboArcade && h.Location == LocationTrack {
@@ -343,9 +347,8 @@ func (g *GameState) applyMove(act ActionPayload) error {
 	}
 
 	// 5. Resolve Vietnamese descending crown locks (6 -> 5 -> 4 -> 3) and victory check.
-	if g.lockCompletedCrowns(g.CurrentTurnSeat, mv.HorseIndex) {
-		g.BonusTurnEarned = true
-	}
+	// Crowning does NOT grant a bonus turn (extra roll is strictly doubles or 1-6 in classic_vn).
+	g.lockCompletedCrowns(g.CurrentTurnSeat, mv.HorseIndex)
 
 	g.recomputePlayerScores()
 	if p.HorsesFinished >= HorsesCount {
@@ -386,7 +389,6 @@ func (g *GameState) resolveCaptureAtTrackCell(seatIdx, horseIdx, trackPos int) b
 				p.Captures++
 				opp.TimesCaptured++
 				g.TotalCaptures++
-				g.BonusTurnEarned = true
 				capturedAny = true
 				g.emitEvent(GameEvent{
 					Type:         "horse_capture",
@@ -404,23 +406,12 @@ func (g *GameState) resolveCaptureAtTrackCell(seatIdx, horseIdx, trackPos int) b
 	return capturedAny
 }
 
-func (g *GameState) resolvePathCaptures(seatIdx, horseIdx int, path []StepCoord) bool {
-	capturedAny := false
-	for _, step := range path {
-		if step.Location == LocationTrack {
-			if g.resolveCaptureAtTrackCell(seatIdx, horseIdx, step.TrackPos) {
-				capturedAny = true
-			}
-		}
-	}
-	return capturedAny
-}
-
 func (g *GameState) advanceHorseBonusSteps(seatIdx, horseIdx, maxExtra int) []StepCoord {
 	p := &g.Players[seatIdx]
 	h := &p.Horses[horseIdx]
-	// Find the furthest valid landing step within 1..maxExtra (cannot stack on own horse
-	// or land on a shielded non-Safe-Star opponent, while sweeping cleanly past intermediate cells).
+	// Advance up to maxExtra steps without overshooting doorway (55) or jumping over any horse.
+	// Stops before own horses or shielded opponents; stops on (and captures) the first unshielded
+	// opponent or Safe Star occupant without passing through.
 	finalDist := 0
 	for d := 1; d <= maxExtra; d++ {
 		nextSteps := h.Steps + d
@@ -429,19 +420,25 @@ func (g *GameState) advanceHorseBonusSteps(seatIdx, horseIdx, maxExtra int) []St
 		}
 		cell := (p.StartCell + nextSteps) % TrackLength
 		if hasOwnHorseOnTrack(p, cell) {
-			continue
+			break
 		}
-		if !IsSafeStar(cell) {
+		opps := opponentHorsesOnTrack(g, seatIdx, cell)
+		if len(opps) > 0 {
+			if IsSafeStar(cell) {
+				finalDist = d
+				break
+			}
 			blocked := false
-			for _, o := range opponentHorsesOnTrack(g, seatIdx, cell) {
+			for _, o := range opps {
 				if o.shielded {
 					blocked = true
 					break
 				}
 			}
-			if blocked {
-				continue
+			if !blocked {
+				finalDist = d
 			}
+			break
 		}
 		finalDist = d
 	}
@@ -473,8 +470,8 @@ func (g *GameState) resolveTurboSpecialTile(seatIdx, horseIdx int) {
 			Path:       extraPath,
 			Detail:     "+3",
 		})
-		if len(extraPath) > 0 {
-			g.resolvePathCaptures(seatIdx, horseIdx, extraPath)
+		if len(extraPath) > 0 && h.Location == LocationTrack {
+			g.resolveCaptureAtTrackCell(seatIdx, horseIdx, h.TrackPos)
 		}
 		return
 	}
@@ -500,8 +497,8 @@ func (g *GameState) resolveTurboSpecialTile(seatIdx, horseIdx int) {
 			Path:       extraPath,
 			Detail:     effect,
 		})
-		if len(extraPath) > 0 {
-			g.resolvePathCaptures(seatIdx, horseIdx, extraPath)
+		if len(extraPath) > 0 && h.Location == LocationTrack {
+			g.resolveCaptureAtTrackCell(seatIdx, horseIdx, h.TrackPos)
 		}
 	}
 }

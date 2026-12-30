@@ -128,12 +128,12 @@ func TestDeferredCardRevealBlocksMutationsAndSupportsUtilityAckAlias(t *testing.
 
 	// Calling ActionAcknowledgeCard in PhaseUtilityCardRoll must also roll utility dice cleanly so clients never stall!
 	cashBefore := g.Players[0].Cash
-	g.SetDiceRoller(queuedDice([2]int{3, 4})) // sum 7 -> 700K rent
+	g.SetDiceRoller(queuedDice([2]int{3, 4})) // sum 7 -> 840K rent (120K * 7)
 	if _, err := g.ApplyAction("p1", ActionPayload{Type: ActionAcknowledgeCard}); err != nil {
 		t.Fatalf("acknowledge during PhaseUtilityCardRoll failed: %v", err)
 	}
-	if g.Phase != PhasePostRoll || g.Players[0].Cash != cashBefore-700 {
-		t.Fatalf("expected utility rent 700K and PhasePostRoll, phase=%s cashDelta=%d", g.Phase, cashBefore-g.Players[0].Cash)
+	if g.Phase != PhasePostRoll || g.Players[0].Cash != cashBefore-840 {
+		t.Fatalf("expected utility rent 840K and PhasePostRoll, phase=%s cashDelta=%d", g.Phase, cashBefore-g.Players[0].Cash)
 	}
 	assertInvariants(t, g)
 }
@@ -282,7 +282,7 @@ func TestVietnameseRuleIncomeTaxChoiceAndBotDecision(t *testing.T) {
 	if g.Phase != PhaseTaxChoice || g.PendingTaxChoice == nil {
 		t.Fatalf("expected PhaseTaxChoice, got phase=%s pending=%+v", g.Phase, g.PendingTaxChoice)
 	}
-	if g.PendingTaxChoice.TileIndex != 4 || g.PendingTaxChoice.FixedAmount != 2000 || g.PendingTaxChoice.PercentAmount != 1200 {
+	if g.PendingTaxChoice.TileIndex != 4 || g.PendingTaxChoice.FixedAmount != 2500 || g.PendingTaxChoice.PercentAmount != 1200 {
 		t.Fatalf("unexpected PendingTaxChoice: %+v", g.PendingTaxChoice)
 	}
 
@@ -307,7 +307,7 @@ func TestVietnameseRuleIncomeTaxChoiceAndBotDecision(t *testing.T) {
 		t.Fatalf("after percent tax: phase=%s cash=%d pot=%d", g.Phase, g.Players[0].Cash, g.FreeParkingPot)
 	}
 
-	// Rich player (net worth 30000 -> 10% = 3000K > 2000K) -> bot picks "fixed"!
+	// Rich player (net worth 30000 -> 10% = 3000K > 2500K) -> bot picks "fixed"!
 	g.Phase = PhasePreRoll
 	g.Players[0].Cash = 30000
 	g.Players[0].Position = 0
@@ -315,12 +315,12 @@ func TestVietnameseRuleIncomeTaxChoiceAndBotDecision(t *testing.T) {
 	g.Players[0].PlayerType = PlayerTypeBot
 	_, botAct2, ok2 := g.DecideBotAction()
 	if !ok2 || botAct2.Type != ActionChooseIncomeTax || botAct2.TaxChoice != "fixed" {
-		t.Fatalf("expected rich bot to pick fixed (2000 < 3000), got %+v", botAct2)
+		t.Fatalf("expected rich bot to pick fixed (2500 < 3000), got %+v", botAct2)
 	}
 	if _, err := g.ApplyAction("p1", botAct2); err != nil {
 		t.Fatalf("ChooseIncomeTax fixed failed: %v", err)
 	}
-	if g.Players[0].Cash != 28000 || g.FreeParkingPot != 3200 {
+	if g.Players[0].Cash != 27500 || g.FreeParkingPot != 3700 {
 		t.Fatalf("after fixed tax: cash=%d pot=%d", g.Players[0].Cash, g.FreeParkingPot)
 	}
 }
@@ -475,6 +475,7 @@ func TestRuleModePurityAndTurnLimitNormalize(t *testing.T) {
 		{NoRentInJail: true},
 		{SkipAuctionOnDecline: true},
 		{VietnamQuickWin: true},
+		{VisitUpgrade: true},
 	}
 	for i, cfg := range houseConfigs {
 		if cfg.RuleMode() != RuleHouse {

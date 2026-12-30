@@ -182,9 +182,15 @@ func (g *GameState) canManageAssets(playerID string) error {
 	}
 }
 
-// CanBuildOnTile validates all official Monopoly building rules for playerID on tileID.
+// CanBuildOnTile validates all Monopoly building rules for playerID on tileID.
+// When Rules.VisitUpgrade is enabled, building is allowed strictly during PhaseVisitUpgrade
+// on PendingUpgradeTileID without requiring a color-group monopoly or even building.
 func (g *GameState) CanBuildOnTile(playerID string, tileID int) error {
-	if g.Phase != PhasePreRoll && g.Phase != PhasePostRoll && g.Phase != PhaseBuyOrAuction {
+	if g.Rules.VisitUpgrade {
+		if g.Phase != PhaseVisitUpgrade || g.PendingUpgradeTileID == nil || *g.PendingUpgradeTileID != tileID {
+			return ErrVisitUpgradeOnly
+		}
+	} else if g.Phase != PhasePreRoll && g.Phase != PhasePostRoll && g.Phase != PhaseBuyOrAuction {
 		return ErrInvalidPhase
 	}
 	if g.currentPlayer().ID != playerID {
@@ -202,24 +208,32 @@ func (g *GameState) CanBuildOnTile(playerID string, tileID int) error {
 	if prop == nil || prop.OwnerID != playerID {
 		return ErrNotPropertyOwner
 	}
-	if !g.HasMonopoly(playerID, tile.Group) {
-		return ErrMonopolyRequired
-	}
-	if g.AnyGroupMortgaged(tile.Group) {
-		return ErrGroupMortgaged
+	if g.Rules.VisitUpgrade {
+		if prop.Mortgaged {
+			return ErrGroupMortgaged
+		}
+	} else {
+		if !g.HasMonopoly(playerID, tile.Group) {
+			return ErrMonopolyRequired
+		}
+		if g.AnyGroupMortgaged(tile.Group) {
+			return ErrGroupMortgaged
+		}
 	}
 	if prop.Houses >= 5 {
 		return ErrMaxDevelopment
 	}
-	// Even building: target tile must be at the minimum development level in its color group.
-	minLevel := 5
-	for _, siblingID := range GetColorGroupTiles(tile.Group) {
-		if sp := g.Properties[siblingID]; sp != nil && sp.Houses < minLevel {
-			minLevel = sp.Houses
+	if !g.Rules.VisitUpgrade {
+		// Even building: target tile must be at the minimum development level in its color group.
+		minLevel := 5
+		for _, siblingID := range GetColorGroupTiles(tile.Group) {
+			if sp := g.Properties[siblingID]; sp != nil && sp.Houses < minLevel {
+				minLevel = sp.Houses
+			}
 		}
-	}
-	if prop.Houses > minLevel {
-		return ErrUnevenBuilding
+		if prop.Houses > minLevel {
+			return ErrUnevenBuilding
+		}
 	}
 	if p.Cash < tile.HouseCost {
 		return ErrInsufficientFunds
@@ -239,6 +253,12 @@ func (g *GameState) CanBuildOnTile(playerID string, tileID int) error {
 
 // BuildHouse constructs 1 house (or upgrades 4 houses to 1 hotel) on tileID.
 func (g *GameState) BuildHouse(playerID string, tileID int) (*GameEvent, error) {
+	if g.Rules.VisitUpgrade {
+		if g.Phase == PhaseVisitUpgrade && g.PendingUpgradeTileID != nil && *g.PendingUpgradeTileID == tileID {
+			return g.UpgradeProperty(playerID)
+		}
+		return nil, ErrVisitUpgradeOnly
+	}
 	if err := g.CanBuildOnTile(playerID, tileID); err != nil {
 		return nil, err
 	}
@@ -269,6 +289,66 @@ func (g *GameState) BuildHouse(playerID string, tileID int) (*GameEvent, error) 
 	return ev, nil
 }
 
+// UpgradeProperty upgrades PendingUpgradeTileID by strictly +1 level during PhaseVisitUpgrade,
+// then clears the prompt and transitions cleanly via afterLandingPhase() (doubles-safe).
+func (g *GameState) UpgradeProperty(playerID string) (*GameEvent, error) {
+	if !g.Rules.VisitUpgrade || g.Phase != PhaseVisitUpgrade || g.PendingUpgradeTileID == nil {
+		return nil, ErrInvalidPhase
+	}
+	tileID := *g.PendingUpgradeTileID
+	if err := g.CanBuildOnTile(playerID, tileID); err != nil {
+		return nil, err
+	}
+	p, _ := g.findPlayer(playerID)
+	tile := VietnamBoard[tileID]
+	prop := g.Properties[tileID]
+
+	p.Cash -= tile.HouseCost
+	var msg string
+	if prop.Houses < 4 {
+		g.BankHouses--
+		prop.Houses++
+		msg = fmt.Sprintf("%s nâng cấp nhà thứ %d tại %s (lần ghé thứ %d, -%dK)", p.DisplayName, prop.Houses, tile.Name, prop.OwnerVisits, tile.HouseCost)
+	} else {
+		g.BankHotels--
+		g.BankHouses += 4
+		prop.Houses = 5
+		msg = fmt.Sprintf("%s nâng cấp Khách sạn tại %s (lần ghé thứ %d, -%dK)", p.DisplayName, tile.Name, prop.OwnerVisits, tile.HouseCost)
+	}
+	g.PendingUpgradeTileID = nil
+	g.Phase = g.afterLandingPhase()
+	tid := tileID
+	return g.appendEvent(GameEvent{
+		Type:    "build_house",
+		ActorID: p.ID,
+		TileID:  &tid,
+		Amount:  tile.HouseCost,
+		Message: msg,
+	}), nil
+}
+
+// SkipUpgrade declines the optional +1 visit upgrade and transitions cleanly via afterLandingPhase().
+func (g *GameState) SkipUpgrade(playerID string) (*GameEvent, error) {
+	if g.Phase != PhaseVisitUpgrade || g.PendingUpgradeTileID == nil {
+		return nil, ErrInvalidPhase
+	}
+	p := g.currentPlayer()
+	if p == nil || p.ID != playerID || p.Bankrupt {
+		return nil, ErrNotYourTurn
+	}
+	tileID := *g.PendingUpgradeTileID
+	g.PendingUpgradeTileID = nil
+	g.Phase = g.afterLandingPhase()
+	tile := VietnamBoard[tileID]
+	tid := tileID
+	return g.appendEvent(GameEvent{
+		Type:    "upgrade_skipped",
+		ActorID: p.ID,
+		TileID:  &tid,
+		Message: fmt.Sprintf("%s bỏ qua nâng cấp %s", p.DisplayName, tile.Name),
+	}), nil
+}
+
 // CanSellOnTile validates whether playerID may sell a building on tileID.
 func (g *GameState) CanSellOnTile(playerID string, tileID int) error {
 	if err := g.canManageAssets(playerID); err != nil {
@@ -285,15 +365,17 @@ func (g *GameState) CanSellOnTile(playerID string, tileID int) error {
 	if prop.Houses <= 0 {
 		return ErrNoBuildings
 	}
-	// Even selling: tile must be at the maximum development level in its color group.
-	maxLevel := 0
-	for _, siblingID := range GetColorGroupTiles(tile.Group) {
-		if sp := g.Properties[siblingID]; sp != nil && sp.Houses > maxLevel {
-			maxLevel = sp.Houses
+	if !g.Rules.VisitUpgrade {
+		// Even selling: tile must be at the maximum development level in its color group.
+		maxLevel := 0
+		for _, siblingID := range GetColorGroupTiles(tile.Group) {
+			if sp := g.Properties[siblingID]; sp != nil && sp.Houses > maxLevel {
+				maxLevel = sp.Houses
+			}
 		}
-	}
-	if prop.Houses < maxLevel {
-		return ErrUnevenBuilding
+		if prop.Houses < maxLevel {
+			return ErrUnevenBuilding
+		}
 	}
 	return nil
 }
@@ -341,6 +423,26 @@ func (g *GameState) SellHouse(playerID string, tileID int) (*GameEvent, error) {
 	}
 
 	// Case 3: Hotel downgrade under strict housing shortage (BankHouses < 4).
+	if g.Rules.VisitUpgrade {
+		// Per-tile hotel downgrade under VisitUpgrade: never inspect or mutate sibling tiles.
+		newLevel := g.BankHouses
+		if newLevel > 4 {
+			newLevel = 4
+		}
+		g.BankHotels++
+		g.BankHouses -= newLevel
+		levelsSold := 5 - newLevel
+		prop.Houses = newLevel
+		totalRefund := levelsSold * refundUnit
+		p.Cash += totalRefund
+		return g.appendEvent(GameEvent{
+			Type:    "sell_house_shortage",
+			ActorID: p.ID,
+			TileID:  &tid,
+			Amount:  totalRefund,
+			Message: fmt.Sprintf("%s thanh lý Khách sạn tại %s về %d nhà do thiếu nhà Ngân hàng (+%dK)", p.DisplayName, tile.Name, newLevel, totalRefund),
+		}), nil
+	}
 	// All hotels in this color group must be converted because max - min <= 1 prevents keeping
 	// any sibling at 5 while target drops below 4. Distribute available houses evenly.
 	groupTiles := GetColorGroupTiles(tile.Group)
@@ -416,8 +518,14 @@ func (g *GameState) MortgageProperty(playerID string, tileID int) (*GameEvent, e
 	if prop.Mortgaged {
 		return nil, ErrAlreadyMortgaged
 	}
-	if tile.Type == TileTypeProperty && g.AnyGroupHasBuildings(tile.Group) {
-		return nil, ErrGroupHasBuildings
+	if tile.Type == TileTypeProperty {
+		if g.Rules.VisitUpgrade {
+			if prop.Houses > 0 {
+				return nil, ErrGroupHasBuildings
+			}
+		} else if g.AnyGroupHasBuildings(tile.Group) {
+			return nil, ErrGroupHasBuildings
+		}
 	}
 
 	p, _ := g.findPlayer(playerID)

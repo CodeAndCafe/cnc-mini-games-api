@@ -151,7 +151,7 @@ func TestBoardAndCardsIntegrityAndZeroDashes(t *testing.T) {
 			t.Fatalf("card %s contains em/en dash", c.ID)
 		}
 	}
-	if VietnamBoard[39].Name != "Landmark 81" || VietnamBoard[39].Price != 4000 || VietnamBoard[39].Rents[5] != 20000 {
+	if VietnamBoard[39].Name != "Landmark 81" || VietnamBoard[39].Price != 4000 || VietnamBoard[39].Rents[5] != 25000 {
 		t.Fatalf("unexpected tile 39 spec: %+v", VietnamBoard[39])
 	}
 }
@@ -275,34 +275,34 @@ func TestRule05ExactRentMonopolyMortgagedSiblingRRUtilityAndChanceCards(t *testi
 	g.Properties[1].OwnerID = "p2"
 	g.Properties[3].OwnerID = "p2"
 	g.Properties[3].Mortgaged = true
-	if got := g.CalculateRent(1, 7, 1); got != 40 { // base 20 * 2 = 40
-		t.Fatalf("monopoly with mortgaged sibling rent = %d, want 40", got)
+	if got := g.CalculateRent(1, 7, 1); got != 60 { // base 30 * 2 = 60
+		t.Fatalf("monopoly with mortgaged sibling rent = %d, want 60", got)
 	}
 	if got := g.CalculateRent(3, 7, 1); got != 0 { // mortgaged tile itself charges 0
 		t.Fatalf("mortgaged tile rent = %d, want 0", got)
 	}
 
-	// 2. Railroads count mortgaged railroads too (owns 4, 1 mortgaged -> unmortgaged charges 2000K).
+	// 2. Railroads count mortgaged railroads too (owns 4, 1 mortgaged -> unmortgaged charges 2800K).
 	for _, rr := range []int{5, 15, 25, 35} {
 		g.Properties[rr].OwnerID = "p2"
 	}
 	g.Properties[15].Mortgaged = true
-	if got := g.CalculateRent(5, 7, 1); got != 2000 {
-		t.Fatalf("4 RRs (1 mortgaged) rent = %d, want 2000", got)
+	if got := g.CalculateRent(5, 7, 1); got != 2800 {
+		t.Fatalf("4 RRs (1 mortgaged) rent = %d, want 2800", got)
 	}
-	if got := g.CalculateRent(5, 7, 2); got != 4000 { // Chance CH06/07 2x multiplier
-		t.Fatalf("Chance 2x RR rent = %d, want 4000", got)
+	if got := g.CalculateRent(5, 7, 2); got != 5600 { // Chance CH06/07 2x multiplier
+		t.Fatalf("Chance 2x RR rent = %d, want 5600", got)
 	}
 
-	// 3. Utilities count mortgaged utilities too (owns 2, 1 mortgaged -> 100 * dice).
+	// 3. Utilities count mortgaged utilities too (owns 2, 1 mortgaged -> 120 * dice).
 	g.Properties[12].OwnerID = "p2"
 	g.Properties[28].OwnerID = "p2"
 	g.Properties[28].Mortgaged = true
-	if got := g.CalculateRent(12, 8, 1); got != 800 {
-		t.Fatalf("2 Utilities (1 mortgaged) rent = %d, want 800", got)
+	if got := g.CalculateRent(12, 8, 1); got != 960 {
+		t.Fatalf("2 Utilities (1 mortgaged) rent = %d, want 960", got)
 	}
 
-	// 4. CH06 Nearest RR from tile 36 -> deferred card_reveal -> acknowledge -> tile 5 passes GO (+2000K) and charges 2x RR rent (4000K)!
+	// 4. CH06 Nearest RR from tile 36 -> deferred card_reveal -> acknowledge -> tile 5 passes GO (+2000K) and charges 2x RR rent (5600K)!
 	g.Players[0].Position = 36
 	g.Players[0].Cash = 10000
 	g.Players[1].Cash = 10000
@@ -320,13 +320,13 @@ func TestRule05ExactRentMonopolyMortgagedSiblingRRUtilityAndChanceCards(t *testi
 	if g.Players[0].Position != 5 {
 		t.Fatalf("CH06 from 36 should land on tile 5, got %d", g.Players[0].Position)
 	}
-	// +2000 GO - 4000 (2x RR rent) = 8000
-	if g.Players[0].Cash != 8000 || g.Players[1].Cash != 14000 {
-		t.Fatalf("CH06 cash mismatch: p1=%d p2=%d, want 8000/14000", g.Players[0].Cash, g.Players[1].Cash)
+	// +2000 GO - 5600 (2x RR rent) = 6400
+	if g.Players[0].Cash != 6400 || g.Players[1].Cash != 15600 {
+		t.Fatalf("CH06 cash mismatch: p1=%d p2=%d, want 6400/15600", g.Players[0].Cash, g.Players[1].Cash)
 	}
 
 	// 5. CH08 Nearest Utility from tile 36 -> deferred card_reveal -> acknowledge -> tile 12 passes GO (+2000K),
-	//    requires fresh 2d6 * 100K, and rolling DOUBLES on that utility dice must NOT grant an extra turn!
+	//    requires fresh 2d6 * 120K, and rolling DOUBLES on that utility dice must NOT grant an extra turn!
 	g.Players[0].Position = 36
 	g.Players[0].Cash = 10000
 	g.Players[1].Cash = 10000
@@ -343,16 +343,16 @@ func TestRule05ExactRentMonopolyMortgagedSiblingRRUtilityAndChanceCards(t *testi
 	if g.Phase != PhaseUtilityCardRoll || g.Players[0].Position != 12 {
 		t.Fatalf("CH08 expected PhaseUtilityCardRoll at 12, got phase=%s pos=%d", g.Phase, g.Players[0].Position)
 	}
-	g.SetDiceRoller(queuedDice([2]int{5, 5})) // Doubles 10! Must pay 1000K and NOT get extra roll!
+	g.SetDiceRoller(queuedDice([2]int{5, 5})) // Doubles 10! Must pay 1200K and NOT get extra roll!
 	if _, err := g.ApplyAction("p1", ActionPayload{Type: ActionRollUtilityDice}); err != nil {
 		t.Fatalf("RollUtilityDice failed: %v", err)
 	}
 	if g.HasExtraRoll || g.ConsecutiveDoubles != 0 || g.Phase != PhasePostRoll {
 		t.Fatalf("utility card roll doubles must NOT grant extra roll: extra=%v consec=%d phase=%s", g.HasExtraRoll, g.ConsecutiveDoubles, g.Phase)
 	}
-	// 10000 + 2000 (GO) - 1000 (10*100K) = 11000
-	if g.Players[0].Cash != 11000 || g.Players[1].Cash != 11000 {
-		t.Fatalf("CH08 cash mismatch: p1=%d p2=%d, want 11000/11000", g.Players[0].Cash, g.Players[1].Cash)
+	// 10000 + 2000 (GO) - 1200 (10*120K) = 10800
+	if g.Players[0].Cash != 10800 || g.Players[1].Cash != 11200 {
+		t.Fatalf("CH08 cash mismatch: p1=%d p2=%d, want 10800/11200", g.Players[0].Cash, g.Players[1].Cash)
 	}
 }
 
@@ -546,12 +546,12 @@ func TestRule08JailThreeWaysOutForcedBailAndFullRightsInJail(t *testing.T) {
 		t.Fatalf("jail doubles escape mismatch: inJail=%v pos=%d extra=%v", g.Players[0].InJail, g.Players[0].Position, g.HasExtraRoll)
 	}
 
-	// 4. 3rd failed doubles attempt -> mandatory 500K bail via debt resolution -> moves by THAT roll!
+	// 4. 3rd failed doubles attempt -> mandatory 750K bail via debt resolution -> moves by THAT roll!
 	g.Phase = PhasePreRoll
 	g.Players[0].InJail = true
 	g.Players[0].Position = JailTileIndex
 	g.Players[0].JailTurns = 2
-	g.Players[0].Cash = 100
+	g.Players[0].Cash = 200
 	g.Properties[1].OwnerID = "p1"            // Can mortgage for 300K
 	g.Properties[3].OwnerID = "p1"            // Can mortgage for 300K
 	g.SetDiceRoller(queuedDice([2]int{2, 5})) // 3rd fail, sum = 7 -> tile 17!
@@ -573,14 +573,14 @@ func TestRule08JailThreeWaysOutForcedBailAndFullRightsInJail(t *testing.T) {
 	if _, err := g.ApplyAction("p1", ActionPayload{Type: ActionPayDebt}); err != nil {
 		t.Fatalf("PayDebt forced bail failed: %v", err)
 	}
-	if g.Phase != PhaseCardReveal || g.Players[0].InJail || g.Players[0].Position != 17 || g.Players[0].Cash != 200 {
+	if g.Phase != PhaseCardReveal || g.Players[0].InJail || g.Players[0].Position != 17 || g.Players[0].Cash != 50 {
 		t.Fatalf("expected PhaseCardReveal at 17 before ack: phase=%s inJail=%v pos=%d cash=%d", g.Phase, g.Players[0].InJail, g.Players[0].Position, g.Players[0].Cash)
 	}
 	if _, err := g.ApplyAction("p1", ActionPayload{Type: ActionAcknowledgeCard}); err != nil {
 		t.Fatalf("acknowledge CC08 after forced bail failed: %v", err)
 	}
-	if g.Players[0].InJail || g.Players[0].Position != 17 || g.Players[0].Cash != 400 {
-		// 100 + 300 + 300 - 500 + 200 = 400
+	if g.Players[0].InJail || g.Players[0].Position != 17 || g.Players[0].Cash != 250 {
+		// 200 + 300 + 300 - 750 + 200 = 250
 		t.Fatalf("after forced bail move: inJail=%v pos=%d cash=%d", g.Players[0].InJail, g.Players[0].Position, g.Players[0].Cash)
 	}
 }
@@ -621,7 +621,7 @@ func TestRule10CH13AndCC14RepairsLockedAtCardDraw(t *testing.T) {
 	g.Properties[3].Houses = 4 // 4 houses
 	g.BankHotels--
 	g.BankHouses -= 4
-	g.Players[0].Cash = 500 // CC14 = 4*400 + 1*1150 = 2750K!
+	g.Players[0].Cash = 500 // CC14 = 4*500 + 1*1500 = 3500K!
 
 	g.CommunityDeck = []string{"CC14"}
 	g.resolveTileLanding(&g.Players[0], 2, 4, 1, false)
@@ -636,20 +636,20 @@ func TestRule10CH13AndCC14RepairsLockedAtCardDraw(t *testing.T) {
 	if _, err := g.ApplyAction("p1", ActionPayload{Type: ActionAcknowledgeCard}); err != nil {
 		t.Fatalf("acknowledge CC14 failed: %v", err)
 	}
-	if g.Phase != PhaseDebtResolution || g.PendingDebt == nil || g.PendingDebt.Amount != 2750 {
-		t.Fatalf("expected locked CC14 debt 2750K, got %+v", g.PendingDebt)
+	if g.Phase != PhaseDebtResolution || g.PendingDebt == nil || g.PendingDebt.Amount != 3500 {
+		t.Fatalf("expected locked CC14 debt 3500K, got %+v", g.PendingDebt)
 	}
 	// Selling a house MUST NOT decrease the locked repair debt!
 	if _, err := g.ApplyAction("p1", ActionPayload{Type: ActionSellHouse, TileID: &t1}); err != nil {
 		t.Fatalf("SellHouse during repair debt failed: %v", err)
 	}
-	if g.PendingDebt.Amount != 2750 {
-		t.Fatalf("repair debt mutated after selling house: got %d want 2750", g.PendingDebt.Amount)
+	if g.PendingDebt.Amount != 3500 {
+		t.Fatalf("repair debt mutated after selling house: got %d want 3500", g.PendingDebt.Amount)
 	}
 }
 
 func TestRule11CH15MultiCreditorBankruptcyAndBankBankruptcySequentialAuctions(t *testing.T) {
-	// Part A: CH15 Chairman (500K to each of 3 opponents = 1500K) multi-creditor bankruptcy.
+	// Part A: CH15 Chairman (650K to each of 3 opponents = 1950K) multi-creditor bankruptcy.
 	g := newDeterministicGame(t, 4, GameRulesConfig{})
 	g.Players[0].Cash = 200
 	g.Properties[1].OwnerID = "p1" // mortgage value 300K -> total raised = 500K split among 3 creditors!
@@ -663,8 +663,8 @@ func TestRule11CH15MultiCreditorBankruptcyAndBankBankruptcySequentialAuctions(t 
 	if _, err := g.ApplyAction("p1", ActionPayload{Type: ActionAcknowledgeCard}); err != nil {
 		t.Fatalf("acknowledge CH15 failed: %v", err)
 	}
-	if g.Phase != PhaseDebtResolution || g.PendingDebt.CreditorID != "multi" || g.PendingDebt.Amount != 1500 {
-		t.Fatalf("expected multi-creditor debt 1500K, got %+v", g.PendingDebt)
+	if g.Phase != PhaseDebtResolution || g.PendingDebt.CreditorID != "multi" || g.PendingDebt.Amount != 1950 {
+		t.Fatalf("expected multi-creditor debt 1950K, got %+v", g.PendingDebt)
 	}
 	if _, err := g.ApplyAction("p1", ActionPayload{Type: ActionDeclareBankruptcy}); err != nil {
 		t.Fatalf("CH15 multi-creditor bankruptcy failed: %v", err)
@@ -778,13 +778,13 @@ func TestRule14HouseRulesFreeParkingPotAndTurnLimit(t *testing.T) {
 	}
 	// Tax goes into FreeParkingPot, landing on tile 20 collects it.
 	g.resolveTileLanding(&g.Players[0], 4, 4, 1, false)
-	if g.FreeParkingPot != 2000 {
-		t.Fatalf("expected FreeParkingPot=2000, got %d", g.FreeParkingPot)
+	if g.FreeParkingPot != 2500 {
+		t.Fatalf("expected FreeParkingPot=2500, got %d", g.FreeParkingPot)
 	}
 	cashBefore := g.Players[0].Cash
 	g.resolveTileLanding(&g.Players[0], 20, 6, 1, false)
-	if g.FreeParkingPot != 0 || g.Players[0].Cash != cashBefore+2000 {
-		t.Fatalf("expected collecting 2000K FreeParkingPot, pot=%d cash=%d", g.FreeParkingPot, g.Players[0].Cash)
+	if g.FreeParkingPot != 0 || g.Players[0].Cash != cashBefore+2500 {
+		t.Fatalf("expected collecting 2500K FreeParkingPot, pot=%d cash=%d", g.FreeParkingPot, g.Players[0].Cash)
 	}
 
 	// Turn limit ends game cleanly at turn 60.
@@ -896,8 +896,8 @@ func TestEdgeCaseCC09MultiDebtorAndJailedFullRights(t *testing.T) {
 	// Collect rent while in Jail when p2 lands on p1's tile 5!
 	p1CashBefore := g2.Players[0].Cash
 	g2.resolveTileLanding(&g2.Players[1], 5, 5, 1, false)
-	if g2.Players[0].Cash != p1CashBefore+250 {
-		t.Fatalf("jailed player must still collect rent: cashDelta=%d want 250", g2.Players[0].Cash-p1CashBefore)
+	if g2.Players[0].Cash != p1CashBefore+350 {
+		t.Fatalf("jailed player must still collect rent: cashDelta=%d want 350", g2.Players[0].Cash-p1CashBefore)
 	}
 	assertInvariants(t, g2)
 }
@@ -992,17 +992,19 @@ func TestStress500FullAIGames(t *testing.T) {
 				TurnLimit:       100,
 			}
 		case 4:
-			// Vietnamese ZingPlay Quick Win preset (35 turns)
+			// Vietnamese ZingPlay Quick Win preset (35 turns + VisitUpgrade)
 			rules = GameRulesConfig{
 				DoubleGoSalary:  true,
 				VietnamQuickWin: true,
+				VisitUpgrade:    true,
 				TurnLimit:       35,
 			}
 		case 5:
-			// Traditional VN family rule: skip auction on decline
+			// Traditional VN family rule: skip auction on decline + visit upgrade
 			rules = GameRulesConfig{
 				SkipAuctionOnDecline: true,
 				NoRentInJail:         true,
+				VisitUpgrade:         true,
 				TurnLimit:            60,
 			}
 		case 6:
@@ -1014,6 +1016,7 @@ func TestStress500FullAIGames(t *testing.T) {
 				NoRentInJail:         true,
 				SkipAuctionOnDecline: true,
 				VietnamQuickWin:      true,
+				VisitUpgrade:         true,
 				TurnLimit:            100,
 			}
 		}

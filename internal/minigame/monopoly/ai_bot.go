@@ -140,6 +140,9 @@ func (g *GameState) DecideBotAction() (string, ActionPayload, bool) {
 	case PhaseBuyOrAuction:
 		return bot.ID, g.botDecideBuyOrAuction(bot), true
 
+	case PhaseVisitUpgrade:
+		return bot.ID, g.botDecideVisitUpgrade(bot), true
+
 	case PhasePreRoll:
 		return bot.ID, g.botDecidePreRoll(bot), true
 
@@ -469,7 +472,30 @@ func (g *GameState) botPickUnmortgage(bot *PlayerState) (ActionPayload, bool) {
 	return ActionPayload{}, false
 }
 
+func (g *GameState) botDecideVisitUpgrade(bot *PlayerState) ActionPayload {
+	if g.PendingUpgradeTileID == nil || bot.IsBotTakeover {
+		return ActionPayload{Type: ActionSkipUpgrade}
+	}
+	tid := *g.PendingUpgradeTileID
+	if err := g.CanBuildOnTile(bot.ID, tid); err != nil {
+		return ActionPayload{Type: ActionSkipUpgrade}
+	}
+	tile := VietnamBoard[tid]
+	prop := g.Properties[tid]
+	reserve := g.botCashReserve(bot.BotDifficulty)
+	if bot.BotDifficulty == BotHard {
+		reserve = 800
+	}
+	if bot.Cash-tile.HouseCost >= reserve || (prop.Houses == 4 && bot.Cash >= tile.HouseCost) {
+		return ActionPayload{Type: ActionUpgradeProperty}
+	}
+	return ActionPayload{Type: ActionSkipUpgrade}
+}
+
 func (g *GameState) botPickBuild(bot *PlayerState) (ActionPayload, bool) {
+	if g.Rules.VisitUpgrade {
+		return ActionPayload{}, false
+	}
 	reserve := g.botCashReserve(bot.BotDifficulty)
 	if bot.BotDifficulty == BotHard {
 		reserve = 800
@@ -567,7 +593,8 @@ func (g *GameState) botPickLiquidationStep(bot *PlayerState) ActionPayload {
 		prop := g.Properties[tid]
 		tile := VietnamBoard[tid]
 		if !prop.Mortgaged && !g.HasMonopoly(bot.ID, tile.Group) {
-			if tile.Type != TileTypeProperty || !g.AnyGroupHasBuildings(tile.Group) {
+			canMortgage := tile.Type != TileTypeProperty || (g.Rules.VisitUpgrade && prop.Houses == 0) || (!g.Rules.VisitUpgrade && !g.AnyGroupHasBuildings(tile.Group))
+			if canMortgage {
 				nonMono = append(nonMono, tid)
 			}
 		}
@@ -604,7 +631,8 @@ func (g *GameState) botPickLiquidationStep(bot *PlayerState) ActionPayload {
 	for _, tid := range owned {
 		prop := g.Properties[tid]
 		tile := VietnamBoard[tid]
-		if !prop.Mortgaged && (tile.Type != TileTypeProperty || !g.AnyGroupHasBuildings(tile.Group)) {
+		canMortgage := tile.Type != TileTypeProperty || (g.Rules.VisitUpgrade && prop.Houses == 0) || (!g.Rules.VisitUpgrade && !g.AnyGroupHasBuildings(tile.Group))
+		if !prop.Mortgaged && canMortgage {
 			t := tid
 			return ActionPayload{Type: ActionMortgage, TileID: &t}
 		}

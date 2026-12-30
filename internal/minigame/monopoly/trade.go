@@ -51,8 +51,15 @@ func (g *GameState) validateTradeItems(from, to *PlayerState, offerCash, reqCash
 			return ErrNotPropertyOwner
 		}
 		// Official rule: cannot trade any property if ANY tile in its color group has buildings.
-		if tile.Type == TileTypeProperty && g.AnyGroupHasBuildings(tile.Group) {
-			return ErrGroupHasBuildings
+		// Under VisitUpgrade, buildings are strictly per-tile so only block if THIS tile has buildings.
+		if tile.Type == TileTypeProperty {
+			if g.Rules.VisitUpgrade {
+				if prop.Houses > 0 {
+					return ErrGroupHasBuildings
+				}
+			} else if g.AnyGroupHasBuildings(tile.Group) {
+				return ErrGroupHasBuildings
+			}
 		}
 	}
 	for _, tid := range reqTiles {
@@ -64,8 +71,14 @@ func (g *GameState) validateTradeItems(from, to *PlayerState, offerCash, reqCash
 		if prop == nil || prop.OwnerID != to.ID {
 			return ErrNotPropertyOwner
 		}
-		if tile.Type == TileTypeProperty && g.AnyGroupHasBuildings(tile.Group) {
-			return ErrGroupHasBuildings
+		if tile.Type == TileTypeProperty {
+			if g.Rules.VisitUpgrade {
+				if prop.Houses > 0 {
+					return ErrGroupHasBuildings
+				}
+			} else if g.AnyGroupHasBuildings(tile.Group) {
+				return ErrGroupHasBuildings
+			}
 		}
 	}
 	return nil
@@ -74,6 +87,7 @@ func (g *GameState) validateTradeItems(from, to *PlayerState, offerCash, reqCash
 func isTradeBlockedPhase(phase GamePhase) bool {
 	switch phase {
 	case PhaseGameOver,
+		PhaseVisitUpgrade,
 		PhaseAuction,
 		PhaseCardReveal,
 		PhaseUtilityCardRoll,
@@ -173,6 +187,7 @@ func (g *GameState) AcceptTrade(playerID string) (*GameEvent, error) {
 	for _, tid := range tr.OfferTileIDs {
 		prop := g.Properties[tid]
 		prop.OwnerID = to.ID
+		prop.OwnerVisits = 1
 		if prop.Mortgaged {
 			tile := VietnamBoard[tid]
 			newTransfers = append(newTransfers, PendingMortgageTransfer{
@@ -188,6 +203,7 @@ func (g *GameState) AcceptTrade(playerID string) (*GameEvent, error) {
 	for _, tid := range tr.RequestTileIDs {
 		prop := g.Properties[tid]
 		prop.OwnerID = from.ID
+		prop.OwnerVisits = 1
 		if prop.Mortgaged {
 			tile := VietnamBoard[tid]
 			newTransfers = append(newTransfers, PendingMortgageTransfer{

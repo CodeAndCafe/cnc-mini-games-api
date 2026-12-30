@@ -7,15 +7,15 @@ var VietnamBoard = [BoardSize]BoardTileSpec{
 	{
 		ID: 1, Name: "Chợ Nổi Cái Răng", Type: TileTypeProperty, Group: ColorBrown,
 		Price: 600, HouseCost: 500, MortgageValue: 300,
-		Rents: [6]int{20, 100, 300, 900, 1600, 2500}, Region: "south",
+		Rents: [6]int{30, 130, 400, 1150, 2000, 3150}, Region: "south",
 	},
 	{ID: 2, Name: "Khí Vận", Type: TileTypeCommunityChest},
 	{
 		ID: 3, Name: "Đất Mũi Cà Mau", Type: TileTypeProperty, Group: ColorBrown,
 		Price: 600, HouseCost: 500, MortgageValue: 300,
-		Rents: [6]int{40, 200, 600, 1800, 3200, 4500}, Region: "south",
+		Rents: [6]int{60, 250, 750, 2250, 4000, 5650}, Region: "south",
 	},
-	{ID: 4, Name: "Thuế Thu Nhập", Type: TileTypeTax, TaxAmount: 2000},
+	{ID: 4, Name: "Thuế Thu Nhập", Type: TileTypeTax, TaxAmount: 2500},
 	{
 		ID: 5, Name: "Ga Hà Nội", Type: TileTypeRailroad, Group: ColorRailroad,
 		Price: 2000, MortgageValue: 1000, Region: "north",
@@ -23,24 +23,24 @@ var VietnamBoard = [BoardSize]BoardTileSpec{
 	{
 		ID: 6, Name: "Buôn Ma Thuột", Type: TileTypeProperty, Group: ColorLightBlue,
 		Price: 1000, HouseCost: 500, MortgageValue: 500,
-		Rents: [6]int{60, 300, 900, 2700, 4000, 5500}, Region: "central",
+		Rents: [6]int{80, 380, 1150, 3400, 5000, 6900}, Region: "central",
 	},
 	{ID: 7, Name: "Cơ Hội", Type: TileTypeChance},
 	{
 		ID: 8, Name: "Đồi Chè Cầu Đất", Type: TileTypeProperty, Group: ColorLightBlue,
 		Price: 1000, HouseCost: 500, MortgageValue: 500,
-		Rents: [6]int{60, 300, 900, 2700, 4000, 5500}, Region: "central",
+		Rents: [6]int{80, 380, 1150, 3400, 5000, 6900}, Region: "central",
 	},
 	{
 		ID: 9, Name: "Hồ Xuân Hương", Type: TileTypeProperty, Group: ColorLightBlue,
 		Price: 1200, HouseCost: 500, MortgageValue: 600,
-		Rents: [6]int{80, 400, 1000, 3000, 4500, 6000}, Region: "central",
+		Rents: [6]int{100, 500, 1250, 3750, 5650, 7500}, Region: "central",
 	},
 	{ID: 10, Name: "Nhà Tù / Thăm Tù", Type: TileTypeJail},
 	{
 		ID: 11, Name: "Cố Đô Huế", Type: TileTypeProperty, Group: ColorPink,
 		Price: 1400, HouseCost: 1000, MortgageValue: 700,
-		Rents: [6]int{100, 500, 1500, 4500, 6250, 7500}, Region: "central",
+		Rents: [6]int{130, 650, 1900, 5650, 7800, 9400}, Region: "central",
 	},
 	{
 		ID: 12, Name: "Công Ty Điện Lực", Type: TileTypeUtility, Group: ColorUtility,
@@ -49,12 +49,12 @@ var VietnamBoard = [BoardSize]BoardTileSpec{
 	{
 		ID: 13, Name: "Phố Cổ Hội An", Type: TileTypeProperty, Group: ColorPink,
 		Price: 1400, HouseCost: 1000, MortgageValue: 700,
-		Rents: [6]int{100, 500, 1500, 4500, 6250, 7500}, Region: "central",
+		Rents: [6]int{130, 650, 1900, 5650, 7800, 9400}, Region: "central",
 	},
 	{
 		ID: 14, Name: "Bà Nà Hills", Type: TileTypeProperty, Group: ColorPink,
 		Price: 1600, HouseCost: 1000, MortgageValue: 800,
-		Rents: [6]int{120, 600, 1800, 5000, 7000, 9000}, Region: "central",
+		Rents: [6]int{150, 750, 2250, 6250, 8750, 11250}, Region: "central",
 	},
 	{
 		ID: 15, Name: "Ga Huế", Type: TileTypeRailroad, Group: ColorRailroad,
@@ -63,35 +63,35 @@ var VietnamBoard = [BoardSize]BoardTileSpec{
 	{
 		ID: 16, Name: "Biển Mỹ Khê", Type: TileTypeProperty, Group: ColorOrange,
 		Price: 1800, HouseCost: 1000, MortgageValue: 900,
-		Rents: [6]int{140, 700, 2000, 5500, 7500, 9500}, Region: "central",
+		Rents: [6]int{180, 900, 2500, 6900, 9400, 11900}, Region: "central",
 	},
 	{ID: 17, Name: "Khí Vận", Type: TileTypeCommunityChest},
 	{
 		ID: 18, Name: "Vịnh Nha Trang", Type: TileTypeProperty, Group: ColorOrange,
 		Price: 1800, HouseCost: 1000, MortgageValue: 900,
-		Rents: [6]int{140, 700, 2000, 5500, 7500, 9500}, Region: "central",
+		Rents: [6]int{180, 900, 2500, 6900, 9400, 11900}, Region: "central",
 	},
 	{
 		ID: 19, Name: "Đảo Ngọc Phú Quốc", Type: TileTypeProperty, Group: ColorOrange,
 		Price: 2000, HouseCost: 1000, MortgageValue: 1000,
-		Rents: [6]int{160, 800, 2200, 6000, 8000, 10000}, Region: "south",
+		Rents: [6]int{200, 1000, 2750, 7500, 10000, 12500}, Region: "south",
 	},
 	{ID: 20, Name: "Đỗ Xe Miễn Phí", Type: TileTypeFreeParking},
 	{
 		ID: 21, Name: "Sa Pa - Fansipan", Type: TileTypeProperty, Group: ColorRed,
 		Price: 2200, HouseCost: 1500, MortgageValue: 1100,
-		Rents: [6]int{180, 900, 2500, 7000, 8750, 10500}, Region: "north",
+		Rents: [6]int{230, 1150, 3150, 8750, 10950, 13150}, Region: "north",
 	},
 	{ID: 22, Name: "Cơ Hội", Type: TileTypeChance},
 	{
 		ID: 23, Name: "Cảng Hải Phòng", Type: TileTypeProperty, Group: ColorRed,
 		Price: 2200, HouseCost: 1500, MortgageValue: 1100,
-		Rents: [6]int{180, 900, 2500, 7000, 8750, 10500}, Region: "north",
+		Rents: [6]int{230, 1150, 3150, 8750, 10950, 13150}, Region: "north",
 	},
 	{
 		ID: 24, Name: "Vịnh Hạ Long", Type: TileTypeProperty, Group: ColorRed,
 		Price: 2400, HouseCost: 1500, MortgageValue: 1200,
-		Rents: [6]int{200, 1000, 3000, 7500, 9250, 11000}, Region: "north",
+		Rents: [6]int{250, 1250, 3750, 9400, 11600, 13750}, Region: "north",
 	},
 	{
 		ID: 25, Name: "Ga Đà Nẵng", Type: TileTypeRailroad, Group: ColorRailroad,
@@ -100,12 +100,12 @@ var VietnamBoard = [BoardSize]BoardTileSpec{
 	{
 		ID: 26, Name: "Phố Cổ Hà Nội", Type: TileTypeProperty, Group: ColorYellow,
 		Price: 2600, HouseCost: 1500, MortgageValue: 1300,
-		Rents: [6]int{220, 1100, 3300, 8000, 9750, 11500}, Region: "north",
+		Rents: [6]int{280, 1400, 4150, 10000, 12200, 14400}, Region: "north",
 	},
 	{
 		ID: 27, Name: "Hồ Tây", Type: TileTypeProperty, Group: ColorYellow,
 		Price: 2600, HouseCost: 1500, MortgageValue: 1300,
-		Rents: [6]int{220, 1100, 3300, 8000, 9750, 11500}, Region: "north",
+		Rents: [6]int{280, 1400, 4150, 10000, 12200, 14400}, Region: "north",
 	},
 	{
 		ID: 28, Name: "Công Ty Cấp Nước", Type: TileTypeUtility, Group: ColorUtility,
@@ -114,24 +114,24 @@ var VietnamBoard = [BoardSize]BoardTileSpec{
 	{
 		ID: 29, Name: "Hồ Hoàn Kiếm", Type: TileTypeProperty, Group: ColorYellow,
 		Price: 2800, HouseCost: 1500, MortgageValue: 1400,
-		Rents: [6]int{240, 1200, 3600, 8500, 10250, 12000}, Region: "north",
+		Rents: [6]int{300, 1500, 4500, 10650, 12800, 15000}, Region: "north",
 	},
 	{ID: 30, Name: "Vào Tù", Type: TileTypeGoToJail},
 	{
 		ID: 31, Name: "Chợ Bến Thành", Type: TileTypeProperty, Group: ColorGreen,
 		Price: 3000, HouseCost: 2000, MortgageValue: 1500,
-		Rents: [6]int{260, 1300, 3900, 9000, 11000, 12750}, Region: "south",
+		Rents: [6]int{330, 1650, 4900, 11250, 13750, 16000}, Region: "south",
 	},
 	{
 		ID: 32, Name: "Phố Đi Bộ Nguyễn Huệ", Type: TileTypeProperty, Group: ColorGreen,
 		Price: 3000, HouseCost: 2000, MortgageValue: 1500,
-		Rents: [6]int{260, 1300, 3900, 9000, 11000, 12750}, Region: "south",
+		Rents: [6]int{330, 1650, 4900, 11250, 13750, 16000}, Region: "south",
 	},
 	{ID: 33, Name: "Khí Vận", Type: TileTypeCommunityChest},
 	{
 		ID: 34, Name: "Đường Đồng Khởi", Type: TileTypeProperty, Group: ColorGreen,
 		Price: 3200, HouseCost: 2000, MortgageValue: 1600,
-		Rents: [6]int{280, 1500, 4500, 10000, 12000, 14000}, Region: "south",
+		Rents: [6]int{350, 1900, 5650, 12500, 15000, 17500}, Region: "south",
 	},
 	{
 		ID: 35, Name: "Ga Sài Gòn", Type: TileTypeRailroad, Group: ColorRailroad,
@@ -141,13 +141,13 @@ var VietnamBoard = [BoardSize]BoardTileSpec{
 	{
 		ID: 37, Name: "Quảng Trường Ba Đình", Type: TileTypeProperty, Group: ColorDarkBlue,
 		Price: 3500, HouseCost: 2000, MortgageValue: 1750,
-		Rents: [6]int{350, 1750, 5000, 11000, 13000, 15000}, Region: "north",
+		Rents: [6]int{450, 2200, 6250, 13750, 16250, 18750}, Region: "north",
 	},
-	{ID: 38, Name: "Thuế Đặc Biệt", Type: TileTypeTax, TaxAmount: 1000},
+	{ID: 38, Name: "Thuế Đặc Biệt", Type: TileTypeTax, TaxAmount: 1500},
 	{
 		ID: 39, Name: "Landmark 81", Type: TileTypeProperty, Group: ColorDarkBlue,
 		Price: 4000, HouseCost: 2000, MortgageValue: 2000,
-		Rents: [6]int{500, 2000, 6000, 14000, 17000, 20000}, Region: "south",
+		Rents: [6]int{650, 2500, 7500, 17500, 21250, 25000}, Region: "south",
 	},
 }
 

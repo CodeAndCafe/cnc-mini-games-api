@@ -29,6 +29,18 @@ func hasOwnHorseOnTrack(p *PlayerState, trackPos int) bool {
 	return false
 }
 
+func hasAnyHorseOnTrack(g *GameState, trackPos int) bool {
+	for pi := range g.Players {
+		for hi := range g.Players[pi].Horses {
+			h := g.Players[pi].Horses[hi]
+			if h.Location == LocationTrack && h.TrackPos == trackPos {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func hasOwnHorseInHome(p *PlayerState, rank int) bool {
 	for i := range p.Horses {
 		if p.Horses[i].Location == LocationHome && p.Horses[i].HomeRank == rank {
@@ -183,7 +195,7 @@ func ComputeLegalMoves(g *GameState) []LegalMove {
 		}
 	}
 
-	// 3. Combined-dice moves in classic_vn when both dice are still unused.
+	// 3. Combined-dice moves in classic_vn when both dice are still unused (outer track <= 55, non-capturing only).
 	if g.Mode == ModeClassicVN && len(unused) == 2 {
 		sum := g.Dice[0] + g.Dice[1]
 		for hi := range p.Horses {
@@ -210,75 +222,73 @@ func buildStepMove(
 	if h.Location == LocationStable || h.Locked {
 		return LegalMove{}, false
 	}
-	targetSteps := h.Steps + dist
-	maxSteps := (TrackLength - 1) + HomeSteps // 55 + 6 = 61
-	if targetSteps > maxSteps {
+
+	doorwaySteps := TrackLength - 1 // 55 (HomeEntryCellForColor)
+	if h.Location == LocationHome {
+		return buildHomeClimbMove(p, horseIdx, actType, dieIdx, dist)
+	}
+	if h.Steps == doorwaySteps {
+		return buildDoorwayEntryMove(p, horseIdx, actType, dieIdx, dist)
+	}
+	return buildOuterTrackMove(g, seatIdx, horseIdx, actType, dieIdx, dist, doorwaySteps)
+}
+
+// buildOuterTrackMove advances a horse along the 56-cell outer track up to doorwaySteps (55).
+// Enforces:
+// - Mandatory doorway stop: cannot overshoot 55 into home stairs from Steps < 55.
+// - Strict outer-track blocking (can ngua): no horse (friendly or opponent) on intermediate cells 1..dist-1.
+// - Exact single-die capture ONLY on MoveDie landing cell (MoveCombined NEVER captures).
+func buildOuterTrackMove(
+	g *GameState,
+	seatIdx, horseIdx int,
+	actType MoveActionType,
+	dieIdx, dist, doorwaySteps int,
+) (LegalMove, bool) {
+	p := &g.Players[seatIdx]
+	h := p.Horses[horseIdx]
+	if h.Steps < 0 || h.Steps+dist > doorwaySteps {
 		return LegalMove{}, false
 	}
 
 	path := make([]StepCoord, 0, dist)
 	var captureTargets []CaptureTarget
 	targetTrack := -1
-	targetHome := 0
 
 	for s := 1; s <= dist; s++ {
-		nextSteps := h.Steps + s
+		cell := (p.StartCell + h.Steps + s) % TrackLength
 		isFinal := s == dist
-		if nextSteps < TrackLength {
-			cell := (p.StartCell + nextSteps) % TrackLength
+		if !isFinal {
+			// Strict blocking: cannot jump over ANY horse (friendly or opponent) on outer track.
+			if hasAnyHorseOnTrack(g, cell) {
+				return LegalMove{}, false
+			}
+		} else {
+			// Final landing cell: never stack own horses.
+			if hasOwnHorseOnTrack(p, cell) {
+				return LegalMove{}, false
+			}
 			opps := opponentHorsesOnTrack(g, seatIdx, cell)
-			if !isFinal {
-				// Pass-Through Sweep Kick on outer track:
-				// - Passing over own horses is allowed (never kicked, never stacked on final).
-				// - Safe Star or shielded opponents are passed safely without kicking.
-				// - Every unshielded opponent on a non-Safe-Star cell is swept & kicked back to stable!
-				if !IsSafeStar(cell) {
-					for _, o := range opps {
-						if !o.shielded {
-							captureTargets = append(captureTargets, CaptureTarget{
-								TrackPos:   cell,
-								SeatColor:  g.Players[o.playerIdx].SeatColor,
-								HorseIndex: o.horseIdx,
-							})
-						}
-					}
-				}
-			} else {
-				// Final track cell: cannot stack own horses; cannot land on shielded non-Safe-Star opponent.
-				if hasOwnHorseOnTrack(p, cell) {
+			if len(opps) > 0 && !IsSafeStar(cell) {
+				// Combined d1+d2 moves NEVER capture; player must use a single matching die.
+				if actType == MoveCombined {
 					return LegalMove{}, false
 				}
-				if len(opps) > 0 && !IsSafeStar(cell) {
-					for _, o := range opps {
-						if o.shielded {
-							return LegalMove{}, false
-						}
-					}
-					for _, o := range opps {
-						captureTargets = append(captureTargets, CaptureTarget{
-							TrackPos:   cell,
-							SeatColor:  g.Players[o.playerIdx].SeatColor,
-							HorseIndex: o.horseIdx,
-						})
+				for _, o := range opps {
+					if o.shielded {
+						return LegalMove{}, false
 					}
 				}
-				targetTrack = cell
+				for _, o := range opps {
+					captureTargets = append(captureTargets, CaptureTarget{
+						TrackPos:   cell,
+						SeatColor:  g.Players[o.playerIdx].SeatColor,
+						HorseIndex: o.horseIdx,
+					})
+				}
 			}
-			path = append(path, StepCoord{Location: LocationTrack, TrackPos: cell, HomeRank: 0})
-		} else {
-			rank := nextSteps - (TrackLength - 1) // 1..6
-			if rank < 1 || rank > HomeSteps {
-				return LegalMove{}, false
-			}
-			// Strict blocking in home column: cannot pass or land on any own horse.
-			if hasOwnHorseInHome(p, rank) {
-				return LegalMove{}, false
-			}
-			if isFinal {
-				targetHome = rank
-			}
-			path = append(path, StepCoord{Location: LocationHome, TrackPos: -1, HomeRank: rank})
+			targetTrack = cell
 		}
+		path = append(path, StepCoord{Location: LocationTrack, TrackPos: cell, HomeRank: 0})
 	}
 
 	willCap := len(captureTargets) > 0
@@ -289,7 +299,6 @@ func buildStepMove(
 		capHorse = captureTargets[0].HorseIndex
 	}
 
-	willCrown := targetHome > 0 && targetHome == nextCrownRank(p)
 	moveID := fmt.Sprintf("%s-h%d-d%d", actType, horseIdx, dieIdx)
 	if actType == MoveCombined {
 		moveID = fmt.Sprintf("combined-h%d", horseIdx)
@@ -306,10 +315,72 @@ func buildStepMove(
 		CaptureSeat:    capSeat,
 		CaptureHorse:   capHorse,
 		CaptureTargets: captureTargets,
-		WillCrown:      willCrown,
 		WillBoost:      g.Mode == ModeTurboArcade && targetTrack >= 0 && IsBoostTile(targetTrack),
 		WillLucky:      g.Mode == ModeTurboArcade && targetTrack >= 0 && IsLuckyTile(targetTrack),
 		TargetTrack:    targetTrack,
-		TargetHomeRank: targetHome,
+		TargetHomeRank: 0,
+	}, true
+}
+
+// buildDoorwayEntryMove enters the home stairs directly to rank d (1..6) from the doorway (Steps == 55)
+// using a single die d, provided every stair 1..d is clear of own horses.
+func buildDoorwayEntryMove(
+	p *PlayerState,
+	horseIdx int,
+	actType MoveActionType,
+	dieIdx, dieVal int,
+) (LegalMove, bool) {
+	if actType != MoveDie || dieVal < 1 || dieVal > HomeSteps {
+		return LegalMove{}, false
+	}
+	path := make([]StepCoord, 0, dieVal)
+	for rank := 1; rank <= dieVal; rank++ {
+		if hasOwnHorseInHome(p, rank) {
+			return LegalMove{}, false
+		}
+		path = append(path, StepCoord{Location: LocationHome, TrackPos: -1, HomeRank: rank})
+	}
+	return LegalMove{
+		ID:             fmt.Sprintf("%s-h%d-d%d", actType, horseIdx, dieIdx),
+		ActionType:     actType,
+		HorseIndex:     horseIdx,
+		DieIndex:       dieIdx,
+		DieValue:       dieVal,
+		Path:           path,
+		WillCrown:      dieVal == nextCrownRank(p),
+		TargetTrack:    -1,
+		TargetHomeRank: dieVal,
+	}, true
+}
+
+// buildHomeClimbMove climbs strictly one rung (k -> k+1) inside the home stairs,
+// requiring a single die whose face value equals the target rung k+1.
+func buildHomeClimbMove(
+	p *PlayerState,
+	horseIdx int,
+	actType MoveActionType,
+	dieIdx, dieVal int,
+) (LegalMove, bool) {
+	if actType != MoveDie {
+		return LegalMove{}, false
+	}
+	h := p.Horses[horseIdx]
+	nextRank := h.HomeRank + 1
+	if h.HomeRank < 1 || nextRank > HomeSteps || dieVal != nextRank {
+		return LegalMove{}, false
+	}
+	if hasOwnHorseInHome(p, nextRank) {
+		return LegalMove{}, false
+	}
+	return LegalMove{
+		ID:             fmt.Sprintf("%s-h%d-d%d", actType, horseIdx, dieIdx),
+		ActionType:     actType,
+		HorseIndex:     horseIdx,
+		DieIndex:       dieIdx,
+		DieValue:       dieVal,
+		Path:           []StepCoord{{Location: LocationHome, TrackPos: -1, HomeRank: nextRank}},
+		WillCrown:      nextRank == nextCrownRank(p),
+		TargetTrack:    -1,
+		TargetHomeRank: nextRank,
 	}, true
 }

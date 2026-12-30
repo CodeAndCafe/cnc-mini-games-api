@@ -54,11 +54,12 @@ type PlayerStateDTO struct {
 
 // PropertyStateDTO matches web/mobile PropertyState (houses: 0..4, hotel: bool).
 type PropertyStateDTO struct {
-	TileIndex int     `json:"tileIndex"`
-	OwnerID   *string `json:"ownerId"`
-	Houses    int     `json:"houses"`
-	Hotel     bool    `json:"hotel"`
-	Mortgaged bool    `json:"mortgaged"`
+	TileIndex   int     `json:"tileIndex"`
+	OwnerID     *string `json:"ownerId"`
+	Houses      int     `json:"houses"`
+	Hotel       bool    `json:"hotel"`
+	Mortgaged   bool    `json:"mortgaged"`
+	OwnerVisits int     `json:"ownerVisits,omitempty"`
 }
 
 // AuctionStateDTO matches web/mobile AuctionState.
@@ -178,6 +179,7 @@ type MonopolyGameStateDTO struct {
 	CanRollAgain             bool                            `json:"canRollAgain"`
 	HasRolledThisTurn        bool                            `json:"hasRolledThisTurn"`
 	PendingBuyTileIndex      *int                            `json:"pendingBuyTileIndex"`
+	PendingUpgradeTileIndex  *int                            `json:"pendingUpgradeTileIndex"`
 	ActiveAuction            *AuctionStateDTO                `json:"activeAuction"`
 	ActiveTrade              *TradeOfferDTO                  `json:"activeTrade"`
 	PendingDebt              *PendingDebtDTO                 `json:"pendingDebt"`
@@ -282,6 +284,8 @@ func mapWirePhase(g *monopoly.GameState) string {
 		return "pre_roll"
 	case monopoly.PhaseBuyOrAuction:
 		return "buy_decision"
+	case monopoly.PhaseVisitUpgrade:
+		return "upgrade_decision"
 	case monopoly.PhaseAuction:
 		return "auction"
 	case monopoly.PhaseCardReveal:
@@ -374,11 +378,12 @@ func buildGameStateDTO(room *monopolyRoom, g *monopoly.GameState) *MonopolyGameS
 			houses = 0
 		}
 		props[tid] = PropertyStateDTO{
-			TileIndex: tid,
-			OwnerID:   optStringPtr(prop.OwnerID),
-			Houses:    houses,
-			Hotel:     hotel,
-			Mortgaged: prop.Mortgaged,
+			TileIndex:   tid,
+			OwnerID:     optStringPtr(prop.OwnerID),
+			Houses:      houses,
+			Hotel:       hotel,
+			Mortgaged:   prop.Mortgaged,
+			OwnerVisits: prop.OwnerVisits,
 		}
 	}
 
@@ -638,6 +643,7 @@ func buildGameStateDTO(room *monopolyRoom, g *monopoly.GameState) *MonopolyGameS
 		CanRollAgain:             g.HasExtraRoll,
 		HasRolledThisTurn:        hasRolled,
 		PendingBuyTileIndex:      g.PendingBuyTileID,
+		PendingUpgradeTileIndex:  g.PendingUpgradeTileID,
 		ActiveAuction:            activeAuction,
 		ActiveTrade:              activeTrade,
 		PendingDebt:              pendingDebt,
@@ -720,13 +726,25 @@ func (w wireActionRequest) toEngineAction(g *monopoly.GameState) (monopoly.Actio
 	case "buy_property":
 		actType = monopoly.ActionBuyProperty
 	case "decline_property":
-		actType = monopoly.ActionDeclineProperty
+		if g != nil && g.Phase == monopoly.PhaseVisitUpgrade {
+			actType = monopoly.ActionSkipUpgrade
+		} else {
+			actType = monopoly.ActionDeclineProperty
+		}
+	case "upgrade_property":
+		actType = monopoly.ActionUpgradeProperty
+	case "skip_upgrade":
+		actType = monopoly.ActionSkipUpgrade
 	case "auction_bid":
 		actType = monopoly.ActionAuctionBid
 	case "auction_pass":
 		actType = monopoly.ActionAuctionPass
 	case "build_house":
-		actType = monopoly.ActionBuildHouse
+		if g != nil && g.Phase == monopoly.PhaseVisitUpgrade && (tilePtr == nil || (g.PendingUpgradeTileID != nil && *tilePtr == *g.PendingUpgradeTileID)) {
+			actType = monopoly.ActionUpgradeProperty
+		} else {
+			actType = monopoly.ActionBuildHouse
+		}
 	case "sell_house":
 		actType = monopoly.ActionSellHouse
 	case "mortgage", "mortgage_property":
@@ -748,7 +766,11 @@ func (w wireActionRequest) toEngineAction(g *monopoly.GameState) (monopoly.Actio
 	case "declare_bankruptcy":
 		actType = monopoly.ActionDeclareBankruptcy
 	case "end_turn":
-		actType = monopoly.ActionEndTurn
+		if g != nil && g.Phase == monopoly.PhaseVisitUpgrade {
+			actType = monopoly.ActionSkipUpgrade
+		} else {
+			actType = monopoly.ActionEndTurn
+		}
 	default:
 		actType = monopoly.ActionType(rawType)
 	}

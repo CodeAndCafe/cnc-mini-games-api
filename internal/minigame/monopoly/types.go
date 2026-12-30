@@ -10,22 +10,27 @@ import (
 
 // Currency and board constants (integer K currency: 1 classic Monopoly unit = 10K).
 const (
-	BoardSize       = 40
-	StartingCashK   = 15000
-	GoSalaryK       = 2000
-	DoubleGoSalaryK = 4000
-	JailBailK       = 500
-	JailTileIndex   = 10
-	GoToJailTile    = 30
-	FreeParkingTile = 20
-	MaxBankHouses   = 32
-	MaxBankHotels   = 12
-	MinAuctionBidK  = 10
-	AuctionStepK    = 10
-	MaxEventLogLen  = 120
-	MinPlayers      = 2
-	MaxPlayers      = 4
+	BoardSize        = 40
+	StartingCashK    = 15000
+	GoSalaryK        = 2000
+	DoubleGoSalaryK  = 4000
+	JailBailK        = 750
+	UtilitySingleMul = 50
+	UtilityBothMul   = 120
+	JailTileIndex    = 10
+	GoToJailTile     = 30
+	FreeParkingTile  = 20
+	MaxBankHouses    = 32
+	MaxBankHotels    = 12
+	MinAuctionBidK   = 10
+	AuctionStepK     = 10
+	MaxEventLogLen   = 120
+	MinPlayers       = 2
+	MaxPlayers       = 4
 )
+
+// RailroadRents defines official rebalanced rent by number of railroads owned (1..4).
+var RailroadRents = [5]int{0, 350, 700, 1400, 2800}
 
 // TileType classifies each of the 40 board squares.
 type TileType string
@@ -129,6 +134,7 @@ type GamePhase string
 const (
 	PhasePreRoll          GamePhase = "pre_roll"
 	PhaseBuyOrAuction     GamePhase = "buy_or_auction"
+	PhaseVisitUpgrade     GamePhase = "upgrade_decision"
 	PhaseAuction          GamePhase = "auction"
 	PhaseCardReveal       GamePhase = "card_reveal"
 	PhaseUtilityCardRoll  GamePhase = "utility_card_roll"
@@ -152,6 +158,8 @@ const (
 	ActionChooseIncomeTax         ActionType = "choose_income_tax"
 	ActionBuyProperty             ActionType = "buy_property"
 	ActionDeclineProperty         ActionType = "decline_property"
+	ActionUpgradeProperty         ActionType = "upgrade_property"
+	ActionSkipUpgrade             ActionType = "skip_upgrade"
 	ActionAuctionBid              ActionType = "auction_bid"
 	ActionAuctionPass             ActionType = "auction_pass"
 	ActionPayBail                 ActionType = "pay_bail"
@@ -179,6 +187,7 @@ var (
 	ErrInvalidTile               = errors.New("ô bàn cờ không hợp lệ")
 	ErrNotPropertyOwner          = errors.New("bạn không sở hữu bất động sản này")
 	ErrMonopolyRequired          = errors.New("cần sở hữu trọn bộ cùng màu mới được xây nhà")
+	ErrVisitUpgradeOnly          = errors.New("luật lên nhà theo lượt ghé chỉ cho phép nâng cấp khi quay lại ô đất của bạn")
 	ErrGroupMortgaged            = errors.New("không thể xây nhà khi có ô trong nhóm màu đang cầm cố")
 	ErrUnevenBuilding            = errors.New("phải xây và bán nhà đồng đều giữa các ô trong cùng nhóm màu")
 	ErrBankSupplyExhausted       = errors.New("ngân hàng đã hết nhà hoặc khách sạn")
@@ -259,7 +268,7 @@ type PendingJailEntryState struct {
 	GoojfCount int    `json:"goojfCount"`
 }
 
-// PendingTaxChoiceState holds the classic Vietnamese Income Tax choice at tile 4 (2,000K vs 10% net worth).
+// PendingTaxChoiceState holds the classic Vietnamese Income Tax choice at tile 4 (2,500K vs 10% net worth).
 type PendingTaxChoiceState struct {
 	PlayerID      string `json:"playerId"`
 	TileIndex     int    `json:"tileIndex"`
@@ -285,6 +294,7 @@ type GameRulesConfig struct {
 	NoRentInJail         bool `json:"noRentInJail"`
 	SkipAuctionOnDecline bool `json:"skipAuctionOnDecline"`
 	VietnamQuickWin      bool `json:"vietnamQuickWin"`
+	VisitUpgrade         bool `json:"visitUpgrade"`
 }
 
 // RuleMode computes "official" when all house rules are off, else "house".
@@ -295,7 +305,8 @@ func (r GameRulesConfig) RuleMode() RuleMode {
 		!r.IncomeTaxChoice &&
 		!r.NoRentInJail &&
 		!r.SkipAuctionOnDecline &&
-		!r.VietnamQuickWin {
+		!r.VietnamQuickWin &&
+		!r.VisitUpgrade {
 		return RuleOfficial
 	}
 	return RuleHouse
@@ -364,12 +375,13 @@ type PlayerState struct {
 	BuildActionsThisTurn  int            `json:"-"`
 }
 
-// PropertyState tracks ownership, mortgage status, and development level (0..4 houses, 5=hotel).
+// PropertyState tracks ownership, mortgage status, visit count, and development level (0..4 houses, 5=hotel).
 type PropertyState struct {
-	TileID    int    `json:"tileId"`
-	OwnerID   string `json:"ownerId,omitempty"`
-	Houses    int    `json:"houses"` // 0..4 houses, 5 = hotel
-	Mortgaged bool   `json:"mortgaged"`
+	TileID      int    `json:"tileId"`
+	OwnerID     string `json:"ownerId,omitempty"`
+	Houses      int    `json:"houses"` // 0..4 houses, 5 = hotel
+	Mortgaged   bool   `json:"mortgaged"`
+	OwnerVisits int    `json:"ownerVisits,omitempty"`
 }
 
 // AuctionState tracks an active Mandatory Auction or Bank Bankruptcy sequential auction.
@@ -523,6 +535,7 @@ type GameState struct {
 	PendingJailEntry           *PendingJailEntryState    `json:"pendingJailEntry,omitempty"`
 	PendingTaxChoice           *PendingTaxChoiceState    `json:"pendingTaxChoice,omitempty"`
 	PendingBuyTileID           *int                      `json:"pendingBuyTileId,omitempty"`
+	PendingUpgradeTileID       *int                      `json:"pendingUpgradeTileId,omitempty"`
 	PendingUtilityTileID       *int                      `json:"pendingUtilityTileId,omitempty"`
 	BankHouses                 int                       `json:"bankHouses"`
 	BankHotels                 int                       `json:"bankHotels"`

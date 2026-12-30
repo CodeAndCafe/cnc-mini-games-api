@@ -47,7 +47,7 @@ var ChanceCardsVN = []MonopolyCardSpec{
 	{
 		ID: "CH08", Deck: DeckChance,
 		Title:       "Kiểm tra Điện Nước",
-		Description: "Tiến đến Công Ty Tiện Ích gần nhất. Nếu có chủ, tung lại 2 xúc xắc và trả 100K nhân tổng số nút.",
+		Description: "Tiến đến Công Ty Tiện Ích gần nhất. Nếu có chủ, tung lại 2 xúc xắc và trả 120K nhân tổng số nút.",
 		Effect:      CardEffectAdvanceNearestUtl, Sentiment: SentimentNeutral,
 	},
 	{
@@ -77,20 +77,20 @@ var ChanceCardsVN = []MonopolyCardSpec{
 	{
 		ID: "CH13", Deck: DeckChance,
 		Title:       "Bảo trì bất động sản",
-		Description: "Sửa chữa toàn bộ bất động sản: trả 250K cho mỗi Nhà và 1.000K cho mỗi Khách sạn.",
-		Effect:      CardEffectRepairs, Sentiment: SentimentNegative, PerHouse: 250, PerHotel: 1000,
+		Description: "Sửa chữa toàn bộ bất động sản: trả 350K cho mỗi Nhà và 1.350K cho mỗi Khách sạn.",
+		Effect:      CardEffectRepairs, Sentiment: SentimentNegative, PerHouse: 350, PerHotel: 1350,
 	},
 	{
 		ID: "CH14", Deck: DeckChance,
 		Title:       "Phạt vi phạm giao thông",
-		Description: "Đóng tiền phạt giao thông 150K.",
-		Effect:      CardEffectPayBank, Sentiment: SentimentNegative, Amount: 150,
+		Description: "Đóng tiền phạt giao thông 350K.",
+		Effect:      CardEffectPayBank, Sentiment: SentimentNegative, Amount: 350,
 	},
 	{
 		ID: "CH15", Deck: DeckChance,
 		Title:       "Chủ tịch Hội đồng",
-		Description: "Bạn được bầu làm Chủ tịch Hội đồng: trả mỗi người chơi khác 500K.",
-		Effect:      CardEffectPayEachPlayer, Sentiment: SentimentNegative, Amount: 500,
+		Description: "Bạn được bầu làm Chủ tịch Hội đồng: trả mỗi người chơi khác 650K.",
+		Effect:      CardEffectPayEachPlayer, Sentiment: SentimentNegative, Amount: 650,
 	},
 	{
 		ID: "CH16", Deck: DeckChance,
@@ -117,8 +117,8 @@ var CommunityChestCardsVN = []MonopolyCardSpec{
 	{
 		ID: "CC03", Deck: DeckCommunityChest,
 		Title:       "Đóng viện phí",
-		Description: "Thanh toán chi phí khám chữa bệnh 500K.",
-		Effect:      CardEffectPayBank, Sentiment: SentimentNegative, Amount: 500,
+		Description: "Thanh toán chi phí khám chữa bệnh 700K.",
+		Effect:      CardEffectPayBank, Sentiment: SentimentNegative, Amount: 700,
 	},
 	{
 		ID: "CC04", Deck: DeckCommunityChest,
@@ -165,8 +165,8 @@ var CommunityChestCardsVN = []MonopolyCardSpec{
 	{
 		ID: "CC11", Deck: DeckCommunityChest,
 		Title:       "Đóng học phí",
-		Description: "Đóng học phí khóa đào tạo quản trị: trả 500K.",
-		Effect:      CardEffectPayBank, Sentiment: SentimentNegative, Amount: 500,
+		Description: "Đóng học phí khóa đào tạo quản trị: trả 750K.",
+		Effect:      CardEffectPayBank, Sentiment: SentimentNegative, Amount: 750,
 	},
 	{
 		ID: "CC12", Deck: DeckCommunityChest,
@@ -177,14 +177,14 @@ var CommunityChestCardsVN = []MonopolyCardSpec{
 	{
 		ID: "CC13", Deck: DeckCommunityChest,
 		Title:       "Khám sức khỏe tổng quát",
-		Description: "Thanh toán gói khám sức khỏe cao cấp 1.000K.",
-		Effect:      CardEffectPayBank, Sentiment: SentimentNegative, Amount: 1000,
+		Description: "Thanh toán gói khám sức khỏe cao cấp 1.500K.",
+		Effect:      CardEffectPayBank, Sentiment: SentimentNegative, Amount: 1500,
 	},
 	{
 		ID: "CC14", Deck: DeckCommunityChest,
 		Title:       "Chỉnh trang đô thị",
-		Description: "Đóng góp chỉnh trang đường phố: trả 400K cho mỗi Nhà và 1.150K cho mỗi Khách sạn.",
-		Effect:      CardEffectRepairs, Sentiment: SentimentNegative, PerHouse: 400, PerHotel: 1150,
+		Description: "Đóng góp chỉnh trang đường phố: trả 500K cho mỗi Nhà và 1.500K cho mỗi Khách sạn.",
+		Effect:      CardEffectRepairs, Sentiment: SentimentNegative, PerHouse: 500, PerHotel: 1500,
 	},
 	{
 		ID: "CC15", Deck: DeckCommunityChest,

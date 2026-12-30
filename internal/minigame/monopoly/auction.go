@@ -206,6 +206,7 @@ func (g *GameState) finishCurrentAuction() *GameEvent {
 			prop.OwnerID = winner.ID
 			prop.Mortgaged = false
 			prop.Houses = 0
+			prop.OwnerVisits = 1
 			winnerID = winner.ID
 			ev = g.appendEvent(GameEvent{
 				Type:    "auction_won",

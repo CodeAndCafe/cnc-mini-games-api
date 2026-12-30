@@ -691,7 +691,7 @@ func TestHTTPNewPhasesCardRevealJailConfirmTaxChoiceAndVNRules(t *testing.T) {
 
 	// 4. HTTP Vietnamese Income Tax Choice (tax_choice -> choose_income_tax with taxChoice="percent")!
 	rm.mu.Lock()
-	g.Players[humanIdx].Cash = 10000 // 10% = 1000K vs 2000K fixed
+	g.Players[humanIdx].Cash = 10000 // 10% = 1000K vs 2500K fixed
 	rm.mu.Unlock()
 	prepHumanTurn(0, 1, 3) // Tile 4 (Thue Thu Nhap)
 
@@ -705,7 +705,7 @@ func TestHTTPNewPhasesCardRevealJailConfirmTaxChoiceAndVNRules(t *testing.T) {
 	_ = json.Unmarshal(recTaxRoll.Body.Bytes(), &taxPromptEnv)
 	if taxPromptEnv.Room.GameState.Phase != "tax_choice" || taxPromptEnv.Room.GameState.PendingTaxChoice == nil ||
 		taxPromptEnv.Room.GameState.PendingTaxChoice.TileIndex != 4 ||
-		taxPromptEnv.Room.GameState.PendingTaxChoice.FixedAmount != 2000 ||
+		taxPromptEnv.Room.GameState.PendingTaxChoice.FixedAmount != 2500 ||
 		taxPromptEnv.Room.GameState.PendingTaxChoice.PercentAmount != 1000 {
 		t.Fatalf("unexpected tax_choice DTO: phase=%s pending=%+v",
 			taxPromptEnv.Room.GameState.Phase, taxPromptEnv.Room.GameState.PendingTaxChoice)
@@ -724,5 +724,121 @@ func TestHTTPNewPhasesCardRevealJailConfirmTaxChoiceAndVNRules(t *testing.T) {
 		afterTaxEnv.Room.GameState.Players[humanIdx].Cash != 9000 || afterTaxEnv.Room.GameState.FreeParkingPot != 1000 {
 		t.Fatalf("unexpected state after choose_income_tax: phase=%s cash=%d pot=%d",
 			afterTaxEnv.Room.GameState.Phase, afterTaxEnv.Room.GameState.Players[humanIdx].Cash, afterTaxEnv.Room.GameState.FreeParkingPot)
+	}
+}
+
+func TestHTTPMonopolyVisitUpgradeConfigAndActionFlow(t *testing.T) {
+	st := newTestState(t)
+	mux := newTestMux(st)
+
+	recGuest := doJSON(t, mux, http.MethodPost, "/api/minigames/guest-session", map[string]any{
+		"displayName": "Upgrade Host",
+	}, nil)
+	if recGuest.Code != http.StatusCreated {
+		t.Fatalf("guest session: %d %s", recGuest.Code, recGuest.Body.String())
+	}
+	var guestSess guestSessionResponse
+	_ = json.Unmarshal(recGuest.Body.Bytes(), &guestSess)
+	hdrs := map[string]string{guestTokenHeader: guestSess.GuestToken}
+
+	// 1. Create online waiting room with visitUpgrade=false, then toggle via /config to visitUpgrade=true!
+	recWait := doJSON(t, mux, http.MethodPost, "/api/minigames/monopoly/rooms", map[string]any{
+		"mode":       "online_pvp",
+		"maxPlayers": 2,
+		"rules":      map[string]any{"visitUpgrade": false},
+	}, hdrs)
+	if recWait.Code != http.StatusCreated {
+		t.Fatalf("create waiting room: %d %s", recWait.Code, recWait.Body.String())
+	}
+	var waitEnv roomEnvelopeResponse
+	_ = json.Unmarshal(recWait.Body.Bytes(), &waitEnv)
+	if waitEnv.Room.RuleMode != monopoly.RuleOfficial || waitEnv.Room.Rules.VisitUpgrade {
+		t.Fatalf("expected official mode before config toggle: mode=%s rules=%+v", waitEnv.Room.RuleMode, waitEnv.Room.Rules)
+	}
+
+	recCfg := doJSON(t, mux, http.MethodPost, "/api/minigames/monopoly/rooms/"+waitEnv.Room.ID+"/config", map[string]any{
+		"rules": map[string]any{"visitUpgrade": true},
+	}, hdrs)
+	if recCfg.Code != http.StatusOK {
+		t.Fatalf("config visitUpgrade: %d %s", recCfg.Code, recCfg.Body.String())
+	}
+	var cfgEnv roomEnvelopeResponse
+	_ = json.Unmarshal(recCfg.Body.Bytes(), &cfgEnv)
+	if cfgEnv.Room.RuleMode != monopoly.RuleHouse || !cfgEnv.Room.Rules.VisitUpgrade {
+		t.Fatalf("expected house mode + visitUpgrade=true after /config: mode=%s rules=%+v", cfgEnv.Room.RuleMode, cfgEnv.Room.Rules)
+	}
+
+	// 2. Start match with bots and exercise HTTP upgrade_decision -> upgrade_property & skip_upgrade!
+	recStart := doJSON(t, mux, http.MethodPost, "/api/minigames/monopoly/rooms/"+waitEnv.Room.ID+"/start", map[string]any{
+		"fillBots": true,
+	}, hdrs)
+	if recStart.Code != http.StatusOK {
+		t.Fatalf("start room: %d %s", recStart.Code, recStart.Body.String())
+	}
+	var startEnv roomEnvelopeResponse
+	_ = json.Unmarshal(recStart.Body.Bytes(), &startEnv)
+	if startEnv.Room.GameState == nil || !startEnv.Room.GameState.Rules.VisitUpgrade {
+		t.Fatalf("expected active game with visitUpgrade=true")
+	}
+
+	rm := managerForState(st).getRoom(waitEnv.Room.ID)
+	rm.mu.Lock()
+	g := rm.Game
+	humanIdx := 0
+	for i := range g.Players {
+		if g.Players[i].PlayerType != monopoly.PlayerTypeBot {
+			humanIdx = i
+			break
+		}
+	}
+	humanID := g.Players[humanIdx].ID
+	g.CurrentPlayerIdx = humanIdx
+	g.Phase = monopoly.PhasePreRoll
+	g.HasExtraRoll = false
+	g.ConsecutiveDoubles = 0
+	g.Properties[6].OwnerID = humanID
+	g.Properties[6].OwnerVisits = 1
+	g.Players[humanIdx].Position = 3
+	g.SetDiceRoller(func() (int, int) { return 1, 2 }) // Lands on own tile 6 (visit #2)!
+	rm.mu.Unlock()
+
+	recRoll := doJSON(t, mux, http.MethodPost, "/api/minigames/monopoly/rooms/"+waitEnv.Room.ID+"/action", map[string]any{
+		"type": "roll_dice",
+	}, hdrs)
+	if recRoll.Code != http.StatusOK {
+		t.Fatalf("roll to own tile 6 failed: %d %s", recRoll.Code, recRoll.Body.String())
+	}
+	var upPrompt roomEnvelopeResponse
+	_ = json.Unmarshal(recRoll.Body.Bytes(), &upPrompt)
+	if upPrompt.Room.GameState.Phase != "upgrade_decision" ||
+		upPrompt.Room.GameState.PendingUpgradeTileIndex == nil ||
+		*upPrompt.Room.GameState.PendingUpgradeTileIndex != 6 ||
+		upPrompt.Room.GameState.Properties[6].OwnerVisits != 2 {
+		t.Fatalf("unexpected upgrade_decision DTO: phase=%s pending=%v prop=%+v",
+			upPrompt.Room.GameState.Phase, upPrompt.Room.GameState.PendingUpgradeTileIndex, upPrompt.Room.GameState.Properties[6])
+	}
+
+	recUp := doJSON(t, mux, http.MethodPost, "/api/minigames/monopoly/rooms/"+waitEnv.Room.ID+"/action", map[string]any{
+		"type": "upgrade_property",
+	}, hdrs)
+	if recUp.Code != http.StatusOK {
+		t.Fatalf("upgrade_property failed: %d %s", recUp.Code, recUp.Body.String())
+	}
+	var afterUp roomEnvelopeResponse
+	_ = json.Unmarshal(recUp.Body.Bytes(), &afterUp)
+	if afterUp.Room.GameState.Phase != "turn_end" ||
+		afterUp.Room.GameState.PendingUpgradeTileIndex != nil ||
+		afterUp.Room.GameState.Properties[6].Houses != 1 {
+		t.Fatalf("unexpected state after upgrade_property: phase=%s pending=%v prop=%+v",
+			afterUp.Room.GameState.Phase, afterUp.Room.GameState.PendingUpgradeTileIndex, afterUp.Room.GameState.Properties[6])
+	}
+
+	// Verify remote build_house is rejected when visitUpgrade is active!
+	recRemoteBuild := doJSON(t, mux, http.MethodPost, "/api/minigames/monopoly/rooms/"+waitEnv.Room.ID+"/action", map[string]any{
+		"type":      "build_house",
+		"tileIndex": 6,
+	}, hdrs)
+	if recRemoteBuild.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 rejecting remote build_house under visitUpgrade, got %d %s", recRemoteBuild.Code, recRemoteBuild.Body.String())
 	}
 }

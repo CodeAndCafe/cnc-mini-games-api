@@ -198,6 +198,7 @@ func (g *GameState) executePlayerCreditorBankruptcy(debtor, creditor *PlayerStat
 	for _, tid := range owned {
 		prop := g.Properties[tid]
 		prop.OwnerID = creditor.ID
+		prop.OwnerVisits = 1
 		if prop.Mortgaged {
 			tile := VietnamBoard[tid]
 			inheritedMortgaged = append(inheritedMortgaged, PendingMortgageTransfer{
@@ -257,6 +258,7 @@ func (g *GameState) executeBankBankruptcy(debtor *PlayerState, debt PendingDebt)
 		prop.OwnerID = ""
 		prop.Mortgaged = false
 		prop.Houses = 0
+		prop.OwnerVisits = 0
 	}
 
 	g.markBankrupt(debtor)
@@ -332,6 +334,7 @@ func (g *GameState) executeMultiCreditorBankruptcy(debtor *PlayerState, debt Pen
 		prop.OwnerID = ""
 		prop.Mortgaged = false
 		prop.Houses = 0
+		prop.OwnerVisits = 0
 	}
 
 	g.markBankrupt(debtor)

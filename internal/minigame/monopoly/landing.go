@@ -129,7 +129,7 @@ func (g *GameState) AcknowledgeCard(playerID string) (*GameEvent, error) {
 	return nil, nil
 }
 
-// ChooseIncomeTax resolves the Vietnamese Income Tax choice at tile 4 ("fixed" 2,000K vs "percent" 10% net worth).
+// ChooseIncomeTax resolves the Vietnamese Income Tax choice at tile 4 ("fixed" 2,500K vs "percent" 10% net worth).
 func (g *GameState) ChooseIncomeTax(playerID, taxChoice string) (*GameEvent, error) {
 	if g.Phase != PhaseTaxChoice || g.PendingTaxChoice == nil {
 		return nil, ErrInvalidPhase
@@ -148,7 +148,7 @@ func (g *GameState) ChooseIncomeTax(playerID, taxChoice string) (*GameEvent, err
 	switch choice {
 	case "fixed":
 		amount = pending.FixedAmount
-		reason = "Thuế Thu Nhập (cố định 2.000K)"
+		reason = fmt.Sprintf("Thuế Thu Nhập (cố định %dK)", pending.FixedAmount)
 	case "percent":
 		amount = pending.PercentAmount
 		reason = "Thuế Thu Nhập (10% tài sản)"
@@ -361,6 +361,35 @@ func (g *GameState) resolveTileLanding(p *PlayerState, tileID int, diceSum int, 
 			return
 		}
 		if prop.OwnerID == p.ID {
+			if tile.Type == TileTypeProperty {
+				prop.OwnerVisits++
+				if prop.OwnerVisits < 2 {
+					prop.OwnerVisits = 2
+				}
+				if g.Rules.VisitUpgrade {
+					hasSupply := (prop.Houses < 4 && g.BankHouses >= 1) || (prop.Houses == 4 && g.BankHotels >= 1)
+					if !prop.Mortgaged && prop.Houses < 5 && p.Cash >= tile.HouseCost && hasSupply {
+						t := tileID
+						g.PendingUpgradeTileID = &t
+						g.Phase = PhaseVisitUpgrade
+						return
+					}
+					reason := "Ngân hàng hết nhà/khách sạn để nâng cấp"
+					if prop.Houses >= 5 {
+						reason = "đã đạt Khách sạn tối đa"
+					} else if prop.Mortgaged {
+						reason = "đang cầm cố, chưa thể nâng cấp"
+					} else if p.Cash < tile.HouseCost {
+						reason = fmt.Sprintf("không đủ %dK để nâng cấp", tile.HouseCost)
+					}
+					g.appendEvent(GameEvent{
+						Type:    "own_property_visited",
+						ActorID: p.ID,
+						TileID:  &tid,
+						Message: fmt.Sprintf("%s ghé thăm lần thứ %d tại %s (%s)", p.DisplayName, prop.OwnerVisits, tile.Name, reason),
+					})
+				}
+			}
 			g.Phase = g.afterLandingPhase()
 			return
 		}
@@ -387,7 +416,7 @@ func (g *GameState) resolveTileLanding(p *PlayerState, tileID int, diceSum int, 
 			return
 		}
 
-		// Chance CH08 on an owned, unmortgaged Utility requires a fresh 2d6 throw (100K * dice, never doubles).
+		// Chance CH08 on an owned, unmortgaged Utility requires a fresh 2d6 throw (120K * dice, never doubles).
 		if isUtilityCard && tile.Type == TileTypeUtility {
 			t := tileID
 			g.PendingUtilityTileID = &t
@@ -437,22 +466,21 @@ func (g *GameState) CalculateRent(tileID int, diceSum int, rrMultiplier int) int
 	case TileTypeRailroad:
 		// Official rule: count all railroads owned by owner INCLUDING mortgaged ones.
 		count := g.CountOwnedInGroup(prop.OwnerID, ColorRailroad)
-		rrRents := [5]int{0, 250, 500, 1000, 2000}
 		if count > 4 {
 			count = 4
 		}
 		if rrMultiplier < 1 {
 			rrMultiplier = 1
 		}
-		return rrRents[count] * rrMultiplier
+		return RailroadRents[count] * rrMultiplier
 
 	case TileTypeUtility:
 		// Official rule: count all utilities owned by owner INCLUDING mortgaged ones.
 		count := g.CountOwnedInGroup(prop.OwnerID, ColorUtility)
 		if count >= 2 {
-			return 100 * diceSum
+			return UtilityBothMul * diceSum
 		}
-		return 40 * diceSum
+		return UtilitySingleMul * diceSum
 	}
 	return 0
 }
@@ -513,7 +541,7 @@ func (g *GameState) resolveCard(p *PlayerState, card MonopolyCardSpec, diceSum i
 		g.chargePlayer(p, "", total, fmt.Sprintf("%s (%d nhà, %d khách sạn)", card.Title, houses, hotels), true, g.afterLandingPhase())
 
 	case CardEffectPayEachPlayer:
-		// CH15 Chairman: 500K to each non-bankrupt opponent (multi-creditor atomic obligation).
+		// CH15 Chairman: 650K to each non-bankrupt opponent (multi-creditor atomic obligation).
 		var creditors []CreditorObligation
 		total := 0
 		for i := range g.Players {
@@ -656,6 +684,10 @@ func (g *GameState) Clone() *GameState {
 	if g.PendingBuyTileID != nil {
 		v := *g.PendingBuyTileID
 		cp.PendingBuyTileID = &v
+	}
+	if g.PendingUpgradeTileID != nil {
+		v := *g.PendingUpgradeTileID
+		cp.PendingUpgradeTileID = &v
 	}
 	if g.PendingUtilityTileID != nil {
 		v := *g.PendingUtilityTileID

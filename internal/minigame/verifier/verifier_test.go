@@ -87,6 +87,26 @@ func TestVerifyMonopolyValidAndTampered(t *testing.T) {
 		t.Fatalf("expected valid monopoly loss result, got %+v", resLoss)
 	}
 
+	// Valid completed VisitUpgrade full AI simulation (non-monopoly single-tile buildings pass verifier!)
+	gVU, err := monopoly.NewGame("match-mono-vu", monopoly.ModeSoloAI, monopoly.GameRulesConfig{VisitUpgrade: true, TurnLimit: 60}, monopoly.BotHard, []monopoly.PlayerConfig{
+		{ID: "p1", PlayerType: monopoly.PlayerTypeBot, DisplayName: "Bot1", TokenID: monopoly.TokenDragon, BotDifficulty: monopoly.BotHard},
+		{ID: "p2", PlayerType: monopoly.PlayerTypeBot, DisplayName: "Bot2", TokenID: monopoly.TokenLotus, BotDifficulty: monopoly.BotMedium},
+		{ID: "p3", PlayerType: monopoly.PlayerTypeBot, DisplayName: "Bot3", TokenID: monopoly.TokenCoffee, BotDifficulty: monopoly.BotHard},
+	}, 98765, nil)
+	if err != nil {
+		t.Fatalf("NewGame visitUpgrade: %v", err)
+	}
+	for steps := 0; gVU.Phase != monopoly.PhaseGameOver && steps < 3000; steps++ {
+		if _, acted, stepErr := gVU.StepAI(); stepErr != nil || !acted {
+			t.Fatalf("VisitUpgrade StepAI step %d failed: acted=%v err=%v", steps, acted, stepErr)
+		}
+	}
+	resVU := VerifyMonopoly(gVU, "solo_ai", 240, fixedNow())
+	if !resVU.IntegrityPassed || resVU.RuleMode != "house" {
+		t.Fatalf("expected valid VisitUpgrade verification result, got %+v", resVU)
+	}
+	assertDigestDeterministic(t, resVU)
+
 	// Tampered: negative cash + exceeded bank houses + wrong net worth + invalid tile + mismatched winner
 	gBad := buildFinishedMonopolyGame(t, monopoly.RuleOfficial)
 	gBad.Players[0].Cash = -500

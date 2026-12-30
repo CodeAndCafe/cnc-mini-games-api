@@ -336,6 +336,10 @@ func (g *GameState) resumeAfterSubPhase() {
 		g.Phase = PhaseTaxChoice
 		return
 	}
+	if g.PendingUpgradeTileID != nil {
+		g.Phase = PhaseVisitUpgrade
+		return
+	}
 	if g.AdvanceTurnAfterResolution {
 		g.AdvanceTurnAfterResolution = false
 		g.ResumePhase = ""
@@ -351,6 +355,11 @@ func (g *GameState) resumeAfterSubPhase() {
 			return
 		case PhaseBuyOrAuction:
 			if g.PendingBuyTileID != nil {
+				g.Phase = resumed
+				return
+			}
+		case PhaseVisitUpgrade:
+			if g.PendingUpgradeTileID != nil {
 				g.Phase = resumed
 				return
 			}
@@ -429,13 +438,23 @@ func (g *GameState) ApplyAction(actorID string, payload ActionPayload) (*GameEve
 	case ActionBuyProperty:
 		return g.BuyProperty(actorID)
 	case ActionDeclineProperty:
+		if g.Phase == PhaseVisitUpgrade {
+			return g.SkipUpgrade(actorID)
+		}
 		return g.DeclineProperty(actorID)
+	case ActionUpgradeProperty:
+		return g.UpgradeProperty(actorID)
+	case ActionSkipUpgrade:
+		return g.SkipUpgrade(actorID)
 	case ActionAuctionBid:
 		return g.AuctionBid(actorID, payload.Amount)
 	case ActionAuctionPass:
 		return g.AuctionPass(actorID)
 	case ActionBuildHouse:
 		if payload.TileID == nil {
+			if g.Phase == PhaseVisitUpgrade && g.PendingUpgradeTileID != nil {
+				return g.UpgradeProperty(actorID)
+			}
 			return nil, ErrInvalidTile
 		}
 		return g.BuildHouse(actorID, *payload.TileID)
@@ -469,13 +488,16 @@ func (g *GameState) ApplyAction(actorID string, payload ActionPayload) (*GameEve
 	case ActionDeclareBankruptcy:
 		return g.DeclareBankruptcy(actorID)
 	case ActionEndTurn:
+		if g.Phase == PhaseVisitUpgrade {
+			return g.SkipUpgrade(actorID)
+		}
 		return g.EndTurn(actorID)
 	default:
 		return nil, ErrInvalidAction
 	}
 }
 
-// PayBail pays 500K before rolling to exit Jail; subsequent doubles still grants an extra turn.
+// PayBail pays JailBailK before rolling to exit Jail; subsequent doubles still grants an extra turn.
 func (g *GameState) PayBail(playerID string) (*GameEvent, error) {
 	if g.Phase != PhasePreRoll {
 		return nil, ErrInvalidPhase
@@ -533,6 +555,22 @@ func (g *GameState) UseGOOJF(playerID string) (*GameEvent, error) {
 	}), nil
 }
 
+func (g *GameState) clearTurnTransientState() {
+	if g.PendingCard != nil && g.PendingCard.Card.Effect == CardEffectGOOJF {
+		g.returnGOOJFToOriginDeck(GOOJFCard{CardID: g.PendingCard.Card.ID, Deck: g.PendingCard.Card.Deck})
+	}
+	g.LastCard = nil
+	g.LastCardPlayerID = ""
+	g.LastCardTileIndex = nil
+	g.PendingCard = nil
+	g.PendingJailEntry = nil
+	g.PendingTaxChoice = nil
+	g.PendingBuyTileID = nil
+	g.PendingUpgradeTileID = nil
+	g.PendingUtilityTileID = nil
+	g.PendingTrade = nil
+}
+
 // RollDice rolls 2d6 for the active player, handling Jail attempts, 3rd consecutive doubles,
 // GO salary, and full tile landing resolution.
 func (g *GameState) RollDice(playerID string) (*GameEvent, error) {
@@ -544,18 +582,7 @@ func (g *GameState) RollDice(playerID string) (*GameEvent, error) {
 		return nil, ErrNotYourTurn
 	}
 
-	if g.PendingCard != nil && g.PendingCard.Card.Effect == CardEffectGOOJF {
-		g.returnGOOJFToOriginDeck(GOOJFCard{CardID: g.PendingCard.Card.ID, Deck: g.PendingCard.Card.Deck})
-	}
-	g.LastCard = nil
-	g.LastCardPlayerID = ""
-	g.LastCardTileIndex = nil
-	g.PendingCard = nil
-	g.PendingJailEntry = nil
-	g.PendingTaxChoice = nil
-	g.PendingBuyTileID = nil
-	g.PendingUtilityTileID = nil
-	g.PendingTrade = nil
+	g.clearTurnTransientState()
 	g.HasRolledThisTurn = true
 	d1, d2 := g.rollDicePair()
 	g.LastDice = [2]int{d1, d2}
@@ -676,7 +703,7 @@ func (g *GameState) RollUtilityDice(playerID string) (*GameEvent, error) {
 
 	d1, d2 := g.rollDicePair()
 	g.LastUtilityDice = [2]int{d1, d2}
-	rent := 100 * (d1 + d2)
+	rent := UtilityBothMul * (d1 + d2)
 	tid := tileID
 
 	if prop == nil || prop.OwnerID == "" || prop.OwnerID == p.ID || prop.Mortgaged {
@@ -708,7 +735,7 @@ func (g *GameState) RollUtilityDice(playerID string) (*GameEvent, error) {
 		TileID:  &tid,
 		Amount:  rent,
 		Dice:    []int{d1, d2},
-		Message: fmt.Sprintf("%s tung [%d, %d] trả tiền thuê tiện ích 100K x %d = %dK tại %s cho %s", p.DisplayName, d1, d2, d1+d2, rent, tile.Name, owner.DisplayName),
+		Message: fmt.Sprintf("%s tung [%d, %d] trả tiền thuê tiện ích %dK x %d = %dK tại %s cho %s", p.DisplayName, d1, d2, UtilityBothMul, d1+d2, rent, tile.Name, owner.DisplayName),
 	})
 	g.chargePlayer(p, owner.ID, rent, fmt.Sprintf("Tiền thuê tiện ích %s (Thẻ Cơ Hội)", tile.Name), false, g.afterLandingPhase())
 	return ev, nil
@@ -736,6 +763,7 @@ func (g *GameState) BuyProperty(playerID string) (*GameEvent, error) {
 	prop.OwnerID = p.ID
 	prop.Mortgaged = false
 	prop.Houses = 0
+	prop.OwnerVisits = 1
 	g.PendingBuyTileID = nil
 	g.Phase = g.afterLandingPhase()
 	tid := tileID
@@ -832,18 +860,7 @@ func (g *GameState) advanceToNextPlayer() {
 	g.ConsecutiveDoubles = 0
 	g.HasExtraRoll = false
 	g.HasRolledThisTurn = false
-	if g.PendingCard != nil && g.PendingCard.Card.Effect == CardEffectGOOJF {
-		g.returnGOOJFToOriginDeck(GOOJFCard{CardID: g.PendingCard.Card.ID, Deck: g.PendingCard.Card.Deck})
-	}
-	g.LastCard = nil
-	g.LastCardPlayerID = ""
-	g.LastCardTileIndex = nil
-	g.PendingCard = nil
-	g.PendingJailEntry = nil
-	g.PendingTaxChoice = nil
-	g.PendingBuyTileID = nil
-	g.PendingUtilityTileID = nil
-	g.PendingTrade = nil
+	g.clearTurnTransientState()
 	g.Phase = PhasePreRoll
 }
 
@@ -853,21 +870,13 @@ func (g *GameState) finishGameWithForcedWinner(reason, winnerID string) {
 }
 
 func (g *GameState) finishGame(reason string) {
-	if g.PendingCard != nil && g.PendingCard.Card.Effect == CardEffectGOOJF {
-		g.returnGOOJFToOriginDeck(GOOJFCard{CardID: g.PendingCard.Card.ID, Deck: g.PendingCard.Card.Deck})
-	}
+	g.clearTurnTransientState()
 	g.Phase = PhaseGameOver
 	g.EndReason = reason
 	g.Auction = nil
-	g.PendingTrade = nil
 	g.PendingDebt = nil
 	g.DebtQueue = nil
 	g.PendingMortgageTransfers = nil
-	g.PendingCard = nil
-	g.PendingJailEntry = nil
-	g.PendingTaxChoice = nil
-	g.PendingBuyTileID = nil
-	g.PendingUtilityTileID = nil
 
 	standings := ComputeFinalStandings(g)
 	g.FinalStandings = standings
