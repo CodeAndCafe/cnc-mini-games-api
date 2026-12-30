@@ -318,6 +318,162 @@ func TestGunnySoloBossRaidLeaderboardHistoryAndGuestClaim(t *testing.T) {
 	}
 }
 
+func TestGunnyV2FourPlayerPvEThreePlayerFFABossRushAndRematch(t *testing.T) {
+	st := newTestState(t)
+	mux := newTestMux(st)
+
+	_, hostJWT := signUserJWT(t, st, "gunny_v2_host")
+	hostHdrs := map[string]string{"Authorization": "Bearer " + hostJWT}
+	g2 := createTestGuest(t, mux, "Raider P2")
+	g2Hdrs := map[string]string{guestTokenHeader: g2.GuestToken}
+	g3 := createTestGuest(t, mux, "Raider P3")
+	g3Hdrs := map[string]string{guestTokenHeader: g3.GuestToken}
+
+	// 1. 4-Player Nightmare Boss Raid Lobby -> join P2 -> start with fillBots=true -> 4 Team-1 actors vs 4P Nightmare Mathias!
+	autoFalse := false
+	recPvE := doJSON(t, mux, http.MethodPost, "/api/minigames/gunny/rooms", map[string]any{
+		"mode":       "boss_raid",
+		"pveMode":    "nightmare",
+		"bossId":     "mathias",
+		"maxPlayers": 4,
+		"weaponId":   "phao",
+		"avatarId":   "knight",
+		"autoStart":  autoFalse,
+	}, hostHdrs)
+	if recPvE.Code != http.StatusCreated {
+		t.Fatalf("create 4P nightmare raid = %d %s", recPvE.Code, recPvE.Body.String())
+	}
+	var pveRoom gunnyRoomEnvelopeResponse
+	_ = json.Unmarshal(recPvE.Body.Bytes(), &pveRoom)
+	if pveRoom.Room.MaxPlayers != 4 || pveRoom.Room.PvEMode != gunny.PvEModeNightmare || pveRoom.Room.Status != "waiting" {
+		t.Fatalf("unexpected 4P PvE waiting room: %+v", pveRoom.Room)
+	}
+	recJoin2 := doJSON(t, mux, http.MethodPost, "/api/minigames/gunny/rooms/"+pveRoom.Room.RoomCode+"/join", map[string]any{}, g2Hdrs)
+	if recJoin2.Code != http.StatusOK {
+		t.Fatalf("join 4P PvE = %d %s", recJoin2.Code, recJoin2.Body.String())
+	}
+	recStartPvE := doJSON(t, mux, http.MethodPost, "/api/minigames/gunny/rooms/"+pveRoom.Room.ID+"/start", map[string]any{
+		"fillBots": true,
+	}, hostHdrs)
+	if recStartPvE.Code != http.StatusOK {
+		t.Fatalf("start 4P PvE fillBots = %d %s", recStartPvE.Code, recStartPvE.Body.String())
+	}
+	var startedPvE gunnyRoomEnvelopeResponse
+	_ = json.Unmarshal(recStartPvE.Body.Bytes(), &startedPvE)
+	if len(startedPvE.Room.Players) != 4 || startedPvE.Room.GameState == nil || len(startedPvE.Room.GameState.Actors) != 5 {
+		t.Fatalf("expected 4 players + 1 boss = 5 actors, got players=%d actors=%d",
+			len(startedPvE.Room.Players), len(startedPvE.Room.GameState.Actors))
+	}
+	bossDTO := startedPvE.Room.GameState.Actors[4]
+	if bossDTO.BossID != gunny.BossMathias || bossDTO.MaxHP != 32712 || bossDTO.BossMaxPhases == nil || *bossDTO.BossMaxPhases != 3 {
+		t.Fatalf("expected 4P Nightmare Mathias (32712 HP, 3 phases), got %+v", bossDTO)
+	}
+
+	// 2. 3-Player PvP FFA (no 3 -> 4 coercion, auto pvpFormat=ffa, unique teams 1, 2, 3!)
+	recFFA := doJSON(t, mux, http.MethodPost, "/api/minigames/gunny/rooms", map[string]any{
+		"mode":       "online_pvp",
+		"mapId":      "icepeak",
+		"maxPlayers": 3,
+		"weaponId":   "samset",
+		"avatarId":   "ranger",
+	}, hostHdrs)
+	if recFFA.Code != http.StatusCreated {
+		t.Fatalf("create 3P FFA = %d %s", recFFA.Code, recFFA.Body.String())
+	}
+	var ffaRoom gunnyRoomEnvelopeResponse
+	_ = json.Unmarshal(recFFA.Body.Bytes(), &ffaRoom)
+	if ffaRoom.Room.MaxPlayers != 3 || ffaRoom.Room.PvPFormat != gunny.PvPFormatFFA {
+		t.Fatalf("expected 3P FFA without 3->4 coercion, got maxPlayers=%d format=%s", ffaRoom.Room.MaxPlayers, ffaRoom.Room.PvPFormat)
+	}
+	_ = doJSON(t, mux, http.MethodPost, "/api/minigames/gunny/rooms/"+ffaRoom.Room.RoomCode+"/join", map[string]any{}, g2Hdrs)
+	recJoin3 := doJSON(t, mux, http.MethodPost, "/api/minigames/gunny/rooms/"+ffaRoom.Room.RoomCode+"/join", map[string]any{}, g3Hdrs)
+	var ffaJoined gunnyRoomEnvelopeResponse
+	_ = json.Unmarshal(recJoin3.Body.Bytes(), &ffaJoined)
+	if len(ffaJoined.Room.Players) != 3 || ffaJoined.Room.Players[0].Team != 1 || ffaJoined.Room.Players[1].Team != 2 || ffaJoined.Room.Players[2].Team != 3 {
+		t.Fatalf("expected unique FFA teams 1/2/3, got %+v", ffaJoined.Room.Players)
+	}
+
+	// 3. 5-Boss Rush with 3 AI ally bots (4P total squad auto-start!)
+	recRush := doJSON(t, mux, http.MethodPost, "/api/minigames/gunny/rooms", map[string]any{
+		"mode":          "boss_raid",
+		"pveMode":       "boss_rush",
+		"bossRushCount": 5,
+		"allyBotCount":  3,
+		"weaponId":      "ronglua",
+		"avatarId":      "mage",
+	}, hostHdrs)
+	if recRush.Code != http.StatusCreated {
+		t.Fatalf("create 5-boss rush with 3 ally bots = %d %s", recRush.Code, recRush.Body.String())
+	}
+	var rushRoom gunnyRoomEnvelopeResponse
+	_ = json.Unmarshal(recRush.Body.Bytes(), &rushRoom)
+	if rushRoom.Room.Status != "playing" || len(rushRoom.Room.Players) != 4 || rushRoom.Room.GameState == nil ||
+		rushRoom.Room.GameState.BossWaveIndex == nil || *rushRoom.Room.GameState.BossWaveIndex != 1 ||
+		rushRoom.Room.GameState.BossWaveTotal == nil || *rushRoom.Room.GameState.BossWaveTotal != 5 {
+		t.Fatalf("unexpected 5-boss rush 4P squad: %+v", rushRoom.Room)
+	}
+
+	// 4. Regression (#191): lobby loadout maxPlayers -> 3 forces pvpFormat=ffa & reassigns teams;
+	// bossId switch without mapId auto-syncs rm.MapID; Boss Rush persistence records final Game.BossID!
+	recPvP4 := doJSON(t, mux, http.MethodPost, "/api/minigames/gunny/rooms", map[string]any{
+		"mode": "online_pvp", "pvpFormat": "teams", "maxPlayers": 4, "weaponId": "luudan", "avatarId": "knight",
+	}, hostHdrs)
+	var pvp4 gunnyRoomEnvelopeResponse
+	_ = json.Unmarshal(recPvP4.Body.Bytes(), &pvp4)
+	_ = doJSON(t, mux, http.MethodPost, "/api/minigames/gunny/rooms/"+pvp4.Room.RoomCode+"/join", map[string]any{"team": 1}, g2Hdrs)
+	recTo3 := doJSON(t, mux, http.MethodPost, "/api/minigames/gunny/rooms/"+pvp4.Room.ID+"/loadout", map[string]any{
+		"maxPlayers": 3,
+	}, hostHdrs)
+	var afterTo3 gunnyRoomEnvelopeResponse
+	_ = json.Unmarshal(recTo3.Body.Bytes(), &afterTo3)
+	if afterTo3.Room.MaxPlayers != 3 || afterTo3.Room.PvPFormat != gunny.PvPFormatFFA ||
+		afterTo3.Room.Players[0].Team != 1 || afterTo3.Room.Players[1].Team != 2 {
+		t.Fatalf("loadout maxPlayers->3 must force ffa & reassign teams: %+v", afterTo3.Room)
+	}
+
+	recBossWait := doJSON(t, mux, http.MethodPost, "/api/minigames/gunny/rooms", map[string]any{
+		"mode": "boss_raid", "bossId": "ant_queen", "maxPlayers": 2, "autoStart": false, "weaponId": "luudan", "avatarId": "knight",
+	}, hostHdrs)
+	var bossWait gunnyRoomEnvelopeResponse
+	_ = json.Unmarshal(recBossWait.Body.Bytes(), &bossWait)
+	recSwapBoss := doJSON(t, mux, http.MethodPost, "/api/minigames/gunny/rooms/"+bossWait.Room.ID+"/loadout", map[string]any{
+		"bossId": "sky_dragon",
+	}, hostHdrs)
+	var swapped gunnyRoomEnvelopeResponse
+	_ = json.Unmarshal(recSwapBoss.Body.Bytes(), &swapped)
+	if swapped.Room.BossID != gunny.BossSkyDragon || swapped.Room.MapID != gunny.MapBridge {
+		t.Fatalf("bossId switch without mapId must auto-sync mapId=bridge, got boss=%s map=%s", swapped.Room.BossID, swapped.Room.MapID)
+	}
+
+	// Boss Rush persistence records final wave Game.BossID (not initial Wave-1 rm.BossID)!
+	mgr := gunnyManagerForState(st)
+	rushRM := mgr.getRoom(rushRoom.Room.ID)
+	rushRM.mu.Lock()
+	rushRM.Game.BossID = gunny.BossMathias
+	for i := range rushRM.Game.Actors {
+		if rushRM.Game.Actors[i].Kind == gunny.ActorKindBoss {
+			rushRM.Game.Actors[i].HP = 0
+			rushRM.Game.Actors[i].Alive = false
+			rushRM.Game.Actors[i].KOReason = "damage"
+		}
+	}
+	rushRM.Game.Phase = gunny.PhaseGameOver
+	rushRM.Game.WinnerTeam = 1
+	rushRM.Game.EndReason = "boss_defeated"
+	rushRM.Game.TurnNumber = 22
+	rushRM.Game.FinalStandings = gunny.ComputeFinalStandings(rushRM.Game)
+	rushRM.Game.WinnerID = rushRM.Game.FinalStandings[0].PlayerID
+	persistCompletedGunnyMatchIfNeeded(context.Background(), st, mgr, rushRM)
+	rushRM.mu.Unlock()
+
+	recHist := doJSON(t, mux, http.MethodGet, "/api/minigames/gunny/history?limit=5", nil, hostHdrs)
+	var hist gunnyHistoryResponse
+	_ = json.Unmarshal(recHist.Body.Bytes(), &hist)
+	if len(hist.Matches) == 0 || hist.Matches[0].BossID == nil || *hist.Matches[0].BossID != string(gunny.BossMathias) {
+		t.Fatalf("expected Boss Rush persisted bossId=mathias (Game.BossID), got %+v", hist.Matches)
+	}
+}
+
 func TestGunnyBackendInvariantsZeroDashesAndLineLimits(t *testing.T) {
 	roots := []string{
 		filepath.Join("..", "..", "db", "schema_minigame_gunny.go"),
@@ -327,7 +483,10 @@ func TestGunnyBackendInvariantsZeroDashesAndLineLimits(t *testing.T) {
 		filepath.Join("gunny_dto.go"),
 		filepath.Join("gunny_room_store.go"),
 		filepath.Join("gunny_handlers.go"),
+		filepath.Join("gunny_stats_handlers.go"),
 		filepath.Join("gunny_sse.go"),
+		filepath.Join("rematch_handlers.go"),
+		filepath.Join("..", "..", "minigame", "verifier", "gunny.go"),
 	}
 
 	checkFile := func(path string) {

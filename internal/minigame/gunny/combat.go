@@ -129,7 +129,22 @@ func ApplyHitDamage(
 	}
 
 	// Frost bomb: freezes living target (or thaws if already frozen) without dealing damage.
+	// On a charging Boss (Mathias / Frost Empress / Sky Dragon), Frost deals +400 stagger progress
+	// instead of instant 1-hit solo-cheese cancel!
 	if isFrostBall {
+		if target.Kind == ActorKindBoss && target.BossRageState == "charging" {
+			target.BossRageDamageTaken += 400
+			thresh := target.BossRageThreshold
+			if thresh <= 0 {
+				thresh = 750
+			}
+			if target.BossRageDamageTaken >= thresh {
+				target.BossRageState = "interrupted"
+			}
+			target.Status.StealthTurns = 0
+			res.NewHP = target.HP
+			return res
+		}
 		if target.Status.FrozenTurns > 0 {
 			target.Status.FrozenTurns = 0
 			res.Thawed = true
@@ -137,10 +152,6 @@ func ApplyHitDamage(
 			freezeTurns := 2
 			if target.Kind == ActorKindBoss {
 				freezeTurns = 1
-				// Freezing Mathias during rage charge interrupts the wipe!
-				if target.BossID == BossMathias && target.BossRageState == "charging" {
-					target.BossRageState = "interrupted"
-				}
 			}
 			target.Status.FrozenTurns = freezeTurns
 			res.Froze = true
@@ -159,11 +170,20 @@ func ApplyHitDamage(
 		return res
 	}
 
-	// Weak-point hit on Mathias during rage charge grants 1.5x bonus damage + immediate interrupt!
-	if hitWeakPoint && target.BossID == BossMathias && target.BossRageState == "charging" {
-		totalDmg = int(math.Round(float64(totalDmg) * 1.5))
+	// Chaos Mutator: Glass Cannon (+35% damage dealt & taken) + Boss Vulnerable (+25% damage taken).
+	if g != nil && g.HasMutator(MutatorGlassCannon) && totalDmg > 0 {
+		totalDmg = int(math.Round(float64(totalDmg) * 1.35))
+	}
+	if target.Status.VulnerableTurns > 0 && totalDmg > 0 {
+		totalDmg = int(math.Round(float64(totalDmg) * 1.25))
+	}
+
+	// Weak-point hit on a charging Boss grants 1.6x bonus damage + 2x stagger progress!
+	staggerMult := 1
+	if hitWeakPoint && target.Kind == ActorKindBoss && target.BossRageState == "charging" {
+		totalDmg = int(math.Round(float64(totalDmg) * 1.6))
 		isCrit = true
-		target.BossRageState = "interrupted"
+		staggerMult = 2
 	}
 
 	// Friendly / self-fire clamp: cannot self-KO via damage (only Abyss Pit-KO kills).
@@ -172,7 +192,19 @@ func ApplyHitDamage(
 		isCrit = false
 	}
 
-	target.HP -= totalDmg
+	// Boss Shield absorbs incoming damage before HP (attacker still gets full damage & stagger credit).
+	hpDmg := totalDmg
+	if target.Kind == ActorKindBoss && target.BossShieldHP > 0 && hpDmg > 0 {
+		if target.BossShieldHP >= hpDmg {
+			target.BossShieldHP -= hpDmg
+			hpDmg = 0
+		} else {
+			hpDmg -= target.BossShieldHP
+			target.BossShieldHP = 0
+		}
+	}
+
+	target.HP -= hpDmg
 	target.Status.StealthTurns = 0
 	if target.Status.NoHoleTurns > 0 {
 		// NoHole protects the crater dig for this impact, then breaks on hit.
@@ -189,10 +221,14 @@ func ApplyHitDamage(
 		}
 	}
 
-	// Mathias rage damage threshold check (>= 450 dmg interrupts rage charge).
-	if target.Kind == ActorKindBoss && target.BossID == BossMathias && target.BossRageState == "charging" {
-		target.BossRageDamageTaken += totalDmg
-		if target.BossRageDamageTaken >= 450 {
+	// Charging Boss stagger threshold check (scaled by party size & mode, base 750).
+	if target.Kind == ActorKindBoss && target.BossRageState == "charging" && totalDmg > 0 {
+		target.BossRageDamageTaken += totalDmg * staggerMult
+		thresh := target.BossRageThreshold
+		if thresh <= 0 {
+			thresh = 750
+		}
+		if target.BossRageDamageTaken >= thresh {
 			target.BossRageState = "interrupted"
 		}
 	}
@@ -211,19 +247,30 @@ func ApplyHitDamage(
 			}
 		}
 	} else {
-		// Non-lethal damage Dander gain: +floor((baseDmg * 2 / 5 + 5) / 2), capped 200.
+		// Non-lethal damage Dander gain: +floor((baseDmg * 2 / 5 + 5) / 2), 2x under Overcharge Dander.
 		if baseDmg > 0 {
 			danderGain := (baseDmg*2/5 + 5) / 2
+			if g != nil && g.HasMutator(MutatorOverchargeDander) {
+				danderGain *= 2
+			}
 			if danderGain > 0 {
 				target.Dander = minInt(MaxDander, target.Dander+danderGain)
 			}
 		}
 		// Weapon POW status procs (Tu Lanh Frost, Rong Lua Burn)
 		if applyPowFrost {
-			target.Status.FrozenTurns = 1
-			res.Froze = true
-			if target.BossID == BossMathias && target.BossRageState == "charging" {
-				target.BossRageState = "interrupted"
+			if target.Kind == ActorKindBoss && target.BossRageState == "charging" {
+				target.BossRageDamageTaken += 400
+				thresh := target.BossRageThreshold
+				if thresh <= 0 {
+					thresh = 750
+				}
+				if target.BossRageDamageTaken >= thresh {
+					target.BossRageState = "interrupted"
+				}
+			} else {
+				target.Status.FrozenTurns = 1
+				res.Froze = true
 			}
 		}
 		if applyPowBurn {

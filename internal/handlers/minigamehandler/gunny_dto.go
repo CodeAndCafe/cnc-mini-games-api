@@ -30,14 +30,15 @@ type GunnyRoomPlayerSummaryDTO struct {
 
 // GunnyActorStatusesDTO matches web/mobile GunnyActorStatuses wire schema.
 type GunnyActorStatusesDTO struct {
-	FrozenTurns    int `json:"frozenTurns"`
-	HideTurns      int `json:"hideTurns"`
-	NoHoleTurns    int `json:"noHoleTurns"`
-	BurnTurns      int `json:"burnTurns"`
-	BurnDamage     int `json:"burnDamage"`
-	SealTurns      int `json:"sealTurns"`
-	FatigueTurns   int `json:"fatigueTurns"`
-	ArmorBuffTurns int `json:"armorBuffTurns"`
+	FrozenTurns     int `json:"frozenTurns"`
+	HideTurns       int `json:"hideTurns"`
+	NoHoleTurns     int `json:"noHoleTurns"`
+	BurnTurns       int `json:"burnTurns"`
+	BurnDamage      int `json:"burnDamage"`
+	SealTurns       int `json:"sealTurns"`
+	FatigueTurns    int `json:"fatigueTurns"`
+	ArmorBuffTurns  int `json:"armorBuffTurns"`
+	VulnerableTurns int `json:"vulnerableTurns,omitempty"`
 }
 
 // GunnyTurnBuffsDTO matches web/mobile GunnyTurnBuffs wire schema.
@@ -97,8 +98,15 @@ type GunnyActorStateDTO struct {
 	BestHit             int                   `json:"bestHit"`
 	BossKilled          bool                  `json:"bossKilled"`
 	BossCycleIndex      *int                  `json:"bossCycleIndex,omitempty"`
+	BossPhase           *int                  `json:"bossPhase,omitempty"`
+	BossMaxPhases       *int                  `json:"bossMaxPhases,omitempty"`
+	BossPhaseThresholds []int                 `json:"bossPhaseThresholds,omitempty"`
+	BossShieldHP        *int                  `json:"bossShieldHp,omitempty"`
+	BossShieldMaxHP     *int                  `json:"bossShieldMaxHp,omitempty"`
 	BossRageState       string                `json:"bossRageState,omitempty"`
 	BossRageDamageTaken *int                  `json:"bossRageDamageTaken,omitempty"`
+	BossRageThreshold   *int                  `json:"bossRageThreshold,omitempty"`
+	BossEnraged         bool                  `json:"bossEnraged,omitempty"`
 	BossSweepSide       *int                  `json:"bossSweepSide,omitempty"`
 	BossWeakPointRect   *gunny.WeakPointRect  `json:"bossWeakPointRect"`
 	Connected           bool                  `json:"connected"`
@@ -119,6 +127,9 @@ type GunnyBattleLogEntryDTO struct {
 type GunnyGameStateDTO struct {
 	MatchID          string                   `json:"matchId"`
 	Mode             gunny.GameMode           `json:"mode"`
+	PvPFormat        gunny.PvPFormat          `json:"pvpFormat,omitempty"`
+	PvEMode          gunny.PvEMode            `json:"pveMode,omitempty"`
+	BossRushCount    int                      `json:"bossRushCount,omitempty"`
 	MapID            gunny.MapID              `json:"mapId"`
 	BossID           gunny.BossID             `json:"bossId,omitempty"`
 	TerrainSeed      int64                    `json:"terrainSeed"`
@@ -133,6 +144,12 @@ type GunnyGameStateDTO struct {
 	Actors           []GunnyActorStateDTO     `json:"actors"`
 	Craters          []gunny.CraterRecord     `json:"craters"`
 	CrystalWalls     []gunny.CrystalWall      `json:"crystalWalls"`
+	HazardZones      []gunny.HazardZone       `json:"hazardZones"`
+	ActiveMutators   []string                 `json:"activeMutators,omitempty"`
+	BossWaveIndex    *int                     `json:"bossWaveIndex,omitempty"`
+	BossWaveTotal    *int                     `json:"bossWaveTotal,omitempty"`
+	RaidTurnLimit    *int                     `json:"raidTurnLimit,omitempty"`
+	RaidTurnsUsed    *int                     `json:"raidTurnsUsed,omitempty"`
 	LastShotReplay   *gunny.ShotReplay        `json:"lastShotReplay"`
 	BossBannerAlert  *string                  `json:"bossBannerAlert"`
 	WinnerTeam       *int                     `json:"winnerTeam"`
@@ -150,6 +167,10 @@ type GunnyRoomSnapshotDTO struct {
 	RoomCode       string                        `json:"roomCode"`
 	Status         string                        `json:"status"` // "waiting" | "playing" | "finished"
 	Mode           gunny.GameMode                `json:"mode"`
+	PvPFormat      gunny.PvPFormat               `json:"pvpFormat,omitempty"`
+	PvEMode        gunny.PvEMode                 `json:"pveMode,omitempty"`
+	BossRushCount  int                           `json:"bossRushCount,omitempty"`
+	AllyBotCount   int                           `json:"allyBotCount,omitempty"`
 	MapID          gunny.MapID                   `json:"mapId"`
 	BossID         gunny.BossID                  `json:"bossId,omitempty"`
 	MaxPlayers     int                           `json:"maxPlayers"`
@@ -254,14 +275,41 @@ func buildGunnyGameStateDTO(rm *gunnyRoom, g *gunny.GameState, viewerActorID str
 		}
 
 		var bossCycle *int
+		var bossPhase *int
+		var bossMaxPhases *int
+		var bossPhaseThresholds []int
+		var bossShieldHP *int
+		var bossShieldMaxHP *int
 		var bossRageDmg *int
+		var bossRageThreshold *int
 		var bossSweep *int
 		rageState := ""
 		if a.Kind == gunny.ActorKindBoss {
 			bc := a.BossPhaseTurn
 			bossCycle = &bc
+			bp := a.BossPhase
+			if bp <= 0 {
+				bp = 1
+			}
+			bossPhase = &bp
+			bmp := a.BossMaxPhases
+			if bmp <= 0 {
+				bmp = 1
+			}
+			bossMaxPhases = &bmp
+			if len(a.BossPhaseThresholds) > 0 {
+				bossPhaseThresholds = append([]int(nil), a.BossPhaseThresholds...)
+			}
+			sh := a.BossShieldHP
+			bossShieldHP = &sh
+			shMax := a.BossShieldMaxHP
+			bossShieldMaxHP = &shMax
 			rd := a.BossRageDamageTaken
 			bossRageDmg = &rd
+			if a.BossRageThreshold > 0 {
+				rt := a.BossRageThreshold
+				bossRageThreshold = &rt
+			}
 			if a.BossSweepSide == -1 || a.BossSweepSide == 1 {
 				sw := a.BossSweepSide
 				bossSweep = &sw
@@ -334,13 +382,14 @@ func buildGunnyGameStateDTO(rm *gunnyRoom, g *gunny.GameState, viewerActorID str
 			FlyCooldown:   a.FlyCooldown,
 			ItemCharges:   charges,
 			Statuses: GunnyActorStatusesDTO{
-				FrozenTurns:  a.Status.FrozenTurns,
-				HideTurns:    hideTurns,
-				NoHoleTurns:  a.Status.NoHoleTurns,
-				BurnTurns:    a.Status.BurnTurns,
-				BurnDamage:   a.Status.BurnDamage,
-				SealTurns:    a.Status.SealedTurns,
-				FatigueTurns: a.Status.FatigueTurns,
+				FrozenTurns:     a.Status.FrozenTurns,
+				HideTurns:       hideTurns,
+				NoHoleTurns:     a.Status.NoHoleTurns,
+				BurnTurns:       a.Status.BurnTurns,
+				BurnDamage:      a.Status.BurnDamage,
+				SealTurns:       a.Status.SealedTurns,
+				FatigueTurns:    a.Status.FatigueTurns,
+				VulnerableTurns: a.Status.VulnerableTurns,
 			},
 			TurnBuffs:           buffs,
 			DamageDealt:         a.DamageDealt,
@@ -349,10 +398,17 @@ func buildGunnyGameStateDTO(rm *gunnyRoom, g *gunny.GameState, viewerActorID str
 			BestHit:             a.BestHit,
 			BossKilled:          a.BossKilled,
 			BossCycleIndex:      bossCycle,
+			BossPhase:           bossPhase,
+			BossMaxPhases:       bossMaxPhases,
+			BossPhaseThresholds: bossPhaseThresholds,
+			BossShieldHP:        bossShieldHP,
+			BossShieldMaxHP:     bossShieldMaxHP,
 			BossRageState:       rageState,
 			BossRageDamageTaken: bossRageDmg,
+			BossRageThreshold:   bossRageThreshold,
+			BossEnraged:         a.BossEnraged,
 			BossSweepSide:       bossSweep,
-			BossWeakPointRect:   gunny.GetMathiasWeakPointRect(a),
+			BossWeakPointRect:   gunny.GetBossWeakPointRect(a),
 			Connected:           connected,
 			Ready:               true,
 		}
@@ -362,6 +418,9 @@ func buildGunnyGameStateDTO(rm *gunnyRoom, g *gunny.GameState, viewerActorID str
 	copy(craters, g.Craters)
 	walls := make([]gunny.CrystalWall, len(g.CrystalWalls))
 	copy(walls, g.CrystalWalls)
+	hazards := make([]gunny.HazardZone, len(g.HazardZones))
+	copy(hazards, g.HazardZones)
+	mutators := append([]string(nil), g.ActiveMutators...)
 
 	logEntries := make([]GunnyBattleLogEntryDTO, len(g.Events))
 	for i, ev := range g.Events {
@@ -380,9 +439,25 @@ func buildGunnyGameStateDTO(rm *gunnyRoom, g *gunny.GameState, viewerActorID str
 	}
 
 	var winnerTeam *int
-	if g.WinnerTeam == 1 || g.WinnerTeam == 2 {
+	if g.WinnerTeam >= 1 && g.WinnerTeam <= 4 {
 		wt := g.WinnerTeam
 		winnerTeam = &wt
+	}
+	var bossWaveIndex *int
+	var bossWaveTotal *int
+	if g.BossWaveTotal > 0 {
+		wi := g.BossWaveIndex
+		wt := g.BossWaveTotal
+		bossWaveIndex = &wi
+		bossWaveTotal = &wt
+	}
+	var raidTurnLimit *int
+	var raidTurnsUsed *int
+	if g.RaidTurnLimit > 0 {
+		rl := g.RaidTurnLimit
+		ru := g.RaidTurnsUsed
+		raidTurnLimit = &rl
+		raidTurnsUsed = &ru
 	}
 	var finishedAt *string
 	if rm.FinishedAt != nil {
@@ -403,6 +478,9 @@ func buildGunnyGameStateDTO(rm *gunnyRoom, g *gunny.GameState, viewerActorID str
 	return &GunnyGameStateDTO{
 		MatchID:          g.ID,
 		Mode:             g.Mode,
+		PvPFormat:        g.PvPFormat,
+		PvEMode:          g.PvEMode,
+		BossRushCount:    g.BossRushCount,
 		MapID:            g.MapID,
 		BossID:           g.BossID,
 		TerrainSeed:      g.TerrainSeed,
@@ -417,6 +495,12 @@ func buildGunnyGameStateDTO(rm *gunnyRoom, g *gunny.GameState, viewerActorID str
 		Actors:           actors,
 		Craters:          craters,
 		CrystalWalls:     walls,
+		HazardZones:      hazards,
+		ActiveMutators:   mutators,
+		BossWaveIndex:    bossWaveIndex,
+		BossWaveTotal:    bossWaveTotal,
+		RaidTurnLimit:    raidTurnLimit,
+		RaidTurnsUsed:    raidTurnsUsed,
 		LastShotReplay:   g.LastShotReplay,
 		BossBannerAlert:  optStringPtr(g.BossBanner),
 		WinnerTeam:       winnerTeam,

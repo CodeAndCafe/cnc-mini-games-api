@@ -327,7 +327,7 @@ func rematchGunnyRoom(w http.ResponseWriter, r *http.Request, st *state.AppState
 				if !alreadySeated && succ.Status == "waiting" && len(succ.Players) < succ.MaxPlayers {
 					wID := gunny.WeaponLuudan
 					aID := gunny.AvatarRanger
-					team := balancedGunnyTeam(succ.Players, succ.Mode)
+					team := balancedGunnyTeam(succ.Players, succ.Mode, succ.PvPFormat)
 					if callerSeat != nil {
 						if gunny.IsValidWeaponID(callerSeat.WeaponID) {
 							wID = callerSeat.WeaponID
@@ -414,6 +414,10 @@ func rematchGunnyRoom(w http.ResponseWriter, r *http.Request, st *state.AppState
 		HostActorID:   callerID,
 		Status:        "waiting",
 		Mode:          oldRoom.Mode,
+		PvPFormat:     oldRoom.PvPFormat,
+		PvEMode:       oldRoom.PvEMode,
+		BossRushCount: oldRoom.BossRushCount,
+		AllyBotCount:  oldRoom.AllyBotCount,
 		MapID:         oldRoom.MapID,
 		BossID:        oldRoom.BossID,
 		MaxPlayers:    oldRoom.MaxPlayers,
@@ -454,7 +458,11 @@ func rematchGunnyRoom(w http.ResponseWriter, r *http.Request, st *state.AppState
 		if newRoom.Mode == gunny.ModeSoloPvP {
 			appendGunnyBotsLocked(newRoom, newRoom.MaxPlayers)
 		} else if newRoom.Mode == gunny.ModeBossRaid && botCount > 0 && newRoom.MaxPlayers >= 2 {
-			appendGunnyBotsLocked(newRoom, 2)
+			target := 1 + botCount
+			if target > newRoom.MaxPlayers {
+				target = newRoom.MaxPlayers
+			}
+			appendGunnyBotsLocked(newRoom, target)
 		}
 		if startErr := startGunnyGameLocked(r.Context(), st, newRoom); startErr != nil {
 			newRoom.closed = true

@@ -36,6 +36,10 @@ type gunnyRoom struct {
 	HostActorID    string
 	Status         string // "waiting" | "playing" | "finished"
 	Mode           gunny.GameMode
+	PvPFormat      gunny.PvPFormat
+	PvEMode        gunny.PvEMode
+	BossRushCount  int
+	AllyBotCount   int
 	MapID          gunny.MapID
 	BossID         gunny.BossID
 	MaxPlayers     int
@@ -89,6 +93,10 @@ func (rm *gunnyRoom) snapshotLocked(callerID string) GunnyRoomSnapshotDTO {
 		RoomCode:       rm.Code,
 		Status:         rm.Status,
 		Mode:           rm.Mode,
+		PvPFormat:      rm.PvPFormat,
+		PvEMode:        rm.PvEMode,
+		BossRushCount:  rm.BossRushCount,
+		AllyBotCount:   rm.AllyBotCount,
 		MapID:          rm.MapID,
 		BossID:         rm.BossID,
 		MaxPlayers:     rm.MaxPlayers,
@@ -202,9 +210,23 @@ func (m *GunnyRoomManager) sweepExpired(now time.Time) {
 	m.sweepExpiredWithState(nil, now)
 }
 
-func balancedGunnyTeam(players []GunnyRoomPlayerSummaryDTO, mode gunny.GameMode) int {
+func balancedGunnyTeam(players []GunnyRoomPlayerSummaryDTO, mode gunny.GameMode, pvpFormat gunny.PvPFormat) int {
 	if mode == gunny.ModeBossRaid {
 		return 1
+	}
+	if pvpFormat == gunny.PvPFormatFFA {
+		used := make(map[int]bool, 4)
+		for _, p := range players {
+			if p.Team >= 1 && p.Team <= 4 {
+				used[p.Team] = true
+			}
+		}
+		for t := 1; t <= 4; t++ {
+			if !used[t] {
+				return t
+			}
+		}
+		return (len(players) % 4) + 1
 	}
 	t1, t2 := 0, 0
 	for _, p := range players {
@@ -228,7 +250,7 @@ func appendGunnyBotsLocked(rm *gunnyRoom, targetTotal int) {
 		}
 	}
 	for len(rm.Players) < targetTotal && len(rm.Players) < rm.MaxPlayers {
-		team := balancedGunnyTeam(rm.Players, rm.Mode)
+		team := balancedGunnyTeam(rm.Players, rm.Mode, rm.PvPFormat)
 		wID := gunny.OrderedWeaponIDs[(botIdx+2)%len(gunny.OrderedWeaponIDs)]
 		aID := gunny.OrderedAvatarIDs[(botIdx+1)%len(gunny.OrderedAvatarIDs)]
 		name := gunnyBotNames[botIdx%len(gunnyBotNames)]
@@ -313,6 +335,9 @@ func startGunnyGameLocked(ctx context.Context, st *state.AppState, rm *gunnyRoom
 		GameID:        base.GenerateUUID().String(),
 		RoomCode:      rm.Code,
 		Mode:          rm.Mode,
+		PvPFormat:     rm.PvPFormat,
+		PvEMode:       rm.PvEMode,
+		BossRushCount: rm.BossRushCount,
 		MapID:         rm.MapID,
 		BossID:        rm.BossID,
 		BotDifficulty: rm.BotDifficulty,
@@ -422,12 +447,18 @@ func persistCompletedGunnyMatchIfNeeded(ctx context.Context, st *state.AppState,
 		}
 	}
 
+	persistedBossID := rm.BossID
+	if rm.Game != nil && rm.Game.BossID != "" {
+		persistedBossID = rm.Game.BossID
+	}
 	rec := mgmodel.GunnyMatchRecordInput{
 		MatchID:            matchID,
 		RoomCode:           rm.Code,
 		Mode:               string(rm.Mode),
+		PvEMode:            string(rm.PvEMode),
+		PvPFormat:          string(rm.PvPFormat),
 		MapID:              string(rm.MapID),
-		BossID:             string(rm.BossID),
+		BossID:             string(persistedBossID),
 		BotDifficulty:      string(rm.BotDifficulty),
 		VerifiedResultJSON: verifiedBytes,
 		WinnerPlayerType:   winnerType,
@@ -564,12 +595,24 @@ func (m *GunnyRoomManager) recordMemGunnyMatch(rec mgmodel.GunnyMatchRecordInput
 			b := rec.BossID
 			bossPtr = &b
 		}
+		var pvePtr *string
+		if rec.PvEMode != "" {
+			pm := rec.PvEMode
+			pvePtr = &pm
+		}
+		var fmtPtr *string
+		if rec.PvPFormat != "" {
+			pf := rec.PvPFormat
+			fmtPtr = &pf
+		}
 		bd := rec.BotDifficulty
 		m.memHistory[key] = append([]mgmodel.GunnyMatchHistoryItem{{
 			ID:               rec.MatchID.String(),
 			MatchID:          rec.MatchID.String(),
 			RoomCode:         rec.RoomCode,
 			Mode:             rec.Mode,
+			PvEMode:          pvePtr,
+			PvPFormat:        fmtPtr,
 			MapID:            rec.MapID,
 			BossID:           bossPtr,
 			BotDifficulty:    &bd,

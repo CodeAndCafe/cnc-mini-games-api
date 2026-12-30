@@ -132,25 +132,33 @@ func ApplyUseItem(g *GameState, actor *ActorState, itemID ItemID) error {
 }
 
 func applyHealItem(g *GameState, actor *ActorState) {
-	// Heal +380 HP self, or +280 HP self & nearby living ally within 240px!
-	nearbyAllyIdx := -1
+	// Heal +380 HP self when solo, or +280 HP self & ALL living teammates within 260px!
+	nearbyAllies := make([]int, 0, 3)
 	for i := range g.Actors {
 		a := &g.Actors[i]
 		if !a.Alive || a.ID == actor.ID || a.Team != actor.Team || a.Kind != ActorKindPlayer {
 			continue
 		}
-		if math.Hypot(float64(a.X-actor.X), float64(a.Y-actor.Y)) <= 240.0 {
-			nearbyAllyIdx = i
-			break
+		if math.Hypot(float64(a.X-actor.X), float64(a.Y-actor.Y)) <= 260.0 {
+			nearbyAllies = append(nearbyAllies, i)
 		}
 	}
-	if nearbyAllyIdx >= 0 {
+	if len(nearbyAllies) > 0 {
 		actor.HP = minInt(actor.MaxHP, actor.HP+280)
-		ally := &g.Actors[nearbyAllyIdx]
-		ally.HP = minInt(ally.MaxHP, ally.HP+280)
+		for _, idx := range nearbyAllies {
+			ally := &g.Actors[idx]
+			ally.HP = minInt(ally.MaxHP, ally.HP+280)
+		}
+		if len(nearbyAllies) == 1 {
+			allyName := g.Actors[nearbyAllies[0]].DisplayName
+			g.pushEvent("item", actor.ID,
+				fmt.Sprintf("%s dùng Thiên Sứ Hồi Máu (+280 HP cho bản thân và %s)!", actor.DisplayName, allyName),
+				fmt.Sprintf("%s used Angel Heal (+280 HP to self and %s)!", actor.DisplayName, allyName))
+			return
+		}
 		g.pushEvent("item", actor.ID,
-			fmt.Sprintf("%s dùng Thiên Sứ Hồi Máu (+280 HP cho bản thân và %s)!", actor.DisplayName, ally.DisplayName),
-			fmt.Sprintf("%s used Angel Heal (+280 HP to self and %s)!", actor.DisplayName, ally.DisplayName))
+			fmt.Sprintf("%s dùng Thiên Sứ Hồi Máu (+280 HP cho bản thân và %d đồng đội)!", actor.DisplayName, len(nearbyAllies)),
+			fmt.Sprintf("%s used Angel Heal (+280 HP to self and %d allies)!", actor.DisplayName, len(nearbyAllies)))
 		return
 	}
 	actor.HP = minInt(actor.MaxHP, actor.HP+380)

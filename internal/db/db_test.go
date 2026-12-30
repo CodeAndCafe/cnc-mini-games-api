@@ -52,6 +52,15 @@ func TestStandaloneSchemasHaveNoBlogUsersFKAndIncludeTrigramIndexes(t *testing.T
 		}
 	}
 	for _, want := range []string{
+		"pve_mode",
+		"pvp_format",
+		"idx_minigame_gunny_matches_pve_mode",
+	} {
+		if !strings.Contains(MinigameGunnyV2SchemaSQL, want) {
+			t.Errorf("MinigameGunnyV2SchemaSQL missing %q", want)
+		}
+	}
+	for _, want := range []string{
 		"idx_minigame_uno_lb_display_name_trgm",
 		"idx_minigame_uno_lb_username_trgm",
 		"idx_minigame_kittens_lb_display_name_trgm",
@@ -127,8 +136,8 @@ func TestEnsureSchemaStandalonePostgresIdempotency(t *testing.T) {
 	if err := conn.QueryRow(ctx, "SELECT COUNT(*) FROM schema_migrations").Scan(&migCount); err != nil {
 		t.Fatalf("count schema_migrations: %v", err)
 	}
-	if migCount != 8 {
-		t.Fatalf("schema_migrations count = %d, want 8", migCount)
+	if migCount != 9 {
+		t.Fatalf("schema_migrations count = %d, want 9", migCount)
 	}
 }
 
@@ -252,13 +261,17 @@ func TestEnsureSchemaUpgradesPreExistingSharedBlogDatabase(t *testing.T) {
 		t.Fatalf("existing FK on minigame_guest_profiles should remain untouched: exists=%v err=%v", fkExists, err)
 	}
 
-	// 2. Verify new migration versions recorded AND old 7 migration rows preserved (7 + 8 = 15).
+	// 2. Verify new migration versions recorded AND old 7 migration rows preserved (7 + 9 = 16).
 	var totalMigs int
 	if err := conn.QueryRow(ctx, "SELECT COUNT(*) FROM schema_migrations").Scan(&totalMigs); err != nil {
 		t.Fatalf("count schema_migrations: %v", err)
 	}
-	if totalMigs != 15 {
-		t.Fatalf("schema_migrations count = %d, want 15 (7 legacy + 8 minigame)", totalMigs)
+	if totalMigs != 16 {
+		t.Fatalf("schema_migrations count = %d, want 16 (7 legacy + 9 minigame)", totalMigs)
+	}
+	var gunnyV2Recorded bool
+	if err := conn.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE version = $1)", MigrationMinigameGunnyV2).Scan(&gunnyV2Recorded); err != nil || !gunnyV2Recorded {
+		t.Fatalf("gunny v2 migration %q not recorded: %v %v", MigrationMinigameGunnyV2, gunnyV2Recorded, err)
 	}
 	var hardeningRecorded bool
 	if err := conn.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE version = $1)", MigrationMinigameHardening).Scan(&hardeningRecorded); err != nil || !hardeningRecorded {
@@ -319,6 +332,7 @@ func TestEnsureSchemaUpgradesPreExistingSharedBlogDatabase(t *testing.T) {
 		"idx_minigame_ludo_lb_elo",
 		"idx_minigame_ludo_lb_display_name_trgm",
 		"idx_minigame_ludo_lb_username_trgm",
+		"idx_minigame_gunny_matches_pve_mode",
 	} {
 		var hasIdx bool
 		if err := conn.QueryRow(ctx, `

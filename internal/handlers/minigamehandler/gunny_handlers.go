@@ -9,7 +9,6 @@ import (
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/apperr"
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/minigame/gunny"
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/models/base"
-	mgmodel "github.com/CodeAndCafe/cnc-mini-games-api/internal/models/minigame"
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/redisclient"
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/state"
 )
@@ -88,11 +87,6 @@ type gunnyLeaveRoomResponse struct {
 	Room *GunnyRoomSnapshotDTO `json:"room,omitempty"`
 }
 
-type gunnyHistoryResponse struct {
-	Matches []mgmodel.GunnyMatchHistoryItem `json:"matches"`
-	Total   int                             `json:"total"`
-}
-
 // GET /api/minigames/gunny/rooms
 func listGunnyRooms(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 	ident, appErr := resolveCallerIdentity(r, st, false)
@@ -108,6 +102,9 @@ func listGunnyRooms(w http.ResponseWriter, r *http.Request, st *state.AppState) 
 
 type createGunnyRoomRequest struct {
 	Mode           string `json:"mode"`
+	PvPFormat      string `json:"pvpFormat,omitempty"`
+	PvEMode        string `json:"pveMode,omitempty"`
+	BossRushCount  int    `json:"bossRushCount,omitempty"`
 	MapID          string `json:"mapId"`
 	BossID         string `json:"bossId,omitempty"`
 	MaxPlayers     int    `json:"maxPlayers"`
@@ -116,6 +113,7 @@ type createGunnyRoomRequest struct {
 	AvatarID       string `json:"avatarId"`
 	IsPrivate      bool   `json:"isPrivate,omitempty"`
 	IncludeAllyBot bool   `json:"includeAllyBot,omitempty"`
+	AllyBotCount   int    `json:"allyBotCount,omitempty"`
 	AutoStart      *bool  `json:"autoStart,omitempty"`
 }
 
@@ -145,14 +143,26 @@ func createGunnyRoom(w http.ResponseWriter, r *http.Request, st *state.AppState)
 		mode = gunny.ModeSoloPvP
 	}
 
+	pveMode := gunny.PvEMode("")
+	bossRushCount := 0
 	bossID := gunny.BossID(strings.ToLower(strings.TrimSpace(body.BossID)))
 	mapID := gunny.MapID(strings.ToLower(strings.TrimSpace(body.MapID)))
 	if mode == gunny.ModeBossRaid {
-		if !gunny.IsValidBossID(bossID) {
-			bossID = gunny.BossAntQueen
-		}
-		if !gunny.IsValidMapID(mapID) {
-			mapID = gunny.GetBossSpec(bossID).MapID
+		pveMode = gunny.NormalizePvEMode(gunny.PvEMode(body.PvEMode))
+		if pveMode == gunny.PvEModeBossRush {
+			bossRushCount = gunny.NormalizeBossRushCount(body.BossRushCount)
+			seq := gunny.BossRushSequence(bossRushCount)
+			bossID = seq[0]
+			if !gunny.IsValidMapID(mapID) {
+				mapID = gunny.GetBossSpec(bossID).MapID
+			}
+		} else {
+			if !gunny.IsValidBossID(bossID) {
+				bossID = gunny.BossAntQueen
+			}
+			if !gunny.IsValidMapID(mapID) {
+				mapID = gunny.GetBossSpec(bossID).MapID
+			}
 		}
 	} else {
 		bossID = ""
@@ -175,26 +185,38 @@ func createGunnyRoom(w http.ResponseWriter, r *http.Request, st *state.AppState)
 		aID = gunny.AvatarKnight
 	}
 
+	allyBots := body.AllyBotCount
+	if allyBots < 0 {
+		allyBots = 0
+	}
+	if allyBots == 0 && body.IncludeAllyBot {
+		allyBots = 1
+	}
+	if allyBots > 3 {
+		allyBots = 3
+	}
+
 	maxPlayers := body.MaxPlayers
 	if mode == gunny.ModeBossRaid {
 		if maxPlayers <= 0 {
-			maxPlayers = 1
+			maxPlayers = 1 + allyBots
 		}
-		if maxPlayers > 2 {
-			maxPlayers = 2
+		if maxPlayers < 1+allyBots {
+			maxPlayers = 1 + allyBots
+		}
+		if maxPlayers > 4 {
+			maxPlayers = 4
 		}
 	} else {
+		allyBots = 0
 		if maxPlayers < 2 {
 			maxPlayers = 2
 		}
 		if maxPlayers > 4 {
 			maxPlayers = 4
 		}
-		// Keep PvP balanced (2 for 1v1 or 4 for 2v2).
-		if maxPlayers == 3 {
-			maxPlayers = 4
-		}
 	}
+	pvpFormat := gunny.NormalizePvPFormat(gunny.PvPFormat(body.PvPFormat), mode, maxPlayers)
 
 	mgr := gunnyManagerForState(st)
 	hostID := ident.PlayerID.String()
@@ -216,6 +238,10 @@ func createGunnyRoom(w http.ResponseWriter, r *http.Request, st *state.AppState)
 		HostActorID:   hostID,
 		Status:        "waiting",
 		Mode:          mode,
+		PvPFormat:     pvpFormat,
+		PvEMode:       pveMode,
+		BossRushCount: bossRushCount,
+		AllyBotCount:  allyBots,
 		MapID:         mapID,
 		BossID:        bossID,
 		MaxPlayers:    maxPlayers,
@@ -249,7 +275,7 @@ func createGunnyRoom(w http.ResponseWriter, r *http.Request, st *state.AppState)
 	mgr.mu.Unlock()
 
 	shouldAutoStart := mode == gunny.ModeSoloPvP ||
-		(mode == gunny.ModeBossRaid && (maxPlayers == 1 || body.IncludeAllyBot || (body.AutoStart != nil && *body.AutoStart)))
+		(mode == gunny.ModeBossRaid && (maxPlayers == 1 || allyBots > 0 || (body.AutoStart != nil && *body.AutoStart)))
 	if body.AutoStart != nil && !*body.AutoStart {
 		shouldAutoStart = false
 	}
@@ -258,9 +284,12 @@ func createGunnyRoom(w http.ResponseWriter, r *http.Request, st *state.AppState)
 	if shouldAutoStart {
 		if mode == gunny.ModeSoloPvP {
 			appendGunnyBotsLocked(rm, rm.MaxPlayers)
-		} else if mode == gunny.ModeBossRaid && body.IncludeAllyBot && len(rm.Players) < 2 {
-			rm.MaxPlayers = 2
-			appendGunnyBotsLocked(rm, 2)
+		} else if mode == gunny.ModeBossRaid && allyBots > 0 {
+			target := 1 + allyBots
+			if target > rm.MaxPlayers {
+				target = rm.MaxPlayers
+			}
+			appendGunnyBotsLocked(rm, target)
 		}
 		if startErr := startGunnyGameLocked(r.Context(), st, rm); startErr != nil {
 			rm.closed = true
@@ -386,8 +415,10 @@ func joinGunnyRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 	team := body.Team
 	if rm.Mode == gunny.ModeBossRaid {
 		team = 1
+	} else if rm.PvPFormat == gunny.PvPFormatFFA {
+		team = balancedGunnyTeam(rm.Players, rm.Mode, rm.PvPFormat)
 	} else if team != 1 && team != 2 {
-		team = balancedGunnyTeam(rm.Players, rm.Mode)
+		team = balancedGunnyTeam(rm.Players, rm.Mode, rm.PvPFormat)
 	}
 
 	rm.Players = append(rm.Players, GunnyRoomPlayerSummaryDTO{
@@ -418,11 +449,15 @@ func joinGunnyRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 }
 
 type updateGunnyLoadoutRequest struct {
-	WeaponID string `json:"weaponId,omitempty"`
-	AvatarID string `json:"avatarId,omitempty"`
-	MapID    string `json:"mapId,omitempty"`
-	BossID   string `json:"bossId,omitempty"`
-	Team     int    `json:"team,omitempty"`
+	WeaponID      string `json:"weaponId,omitempty"`
+	AvatarID      string `json:"avatarId,omitempty"`
+	MapID         string `json:"mapId,omitempty"`
+	BossID        string `json:"bossId,omitempty"`
+	PvEMode       string `json:"pveMode,omitempty"`
+	BossRushCount int    `json:"bossRushCount,omitempty"`
+	PvPFormat     string `json:"pvpFormat,omitempty"`
+	MaxPlayers    int    `json:"maxPlayers,omitempty"`
+	Team          int    `json:"team,omitempty"`
 }
 
 // POST /api/minigames/gunny/rooms/{id}/loadout
@@ -483,18 +518,58 @@ func updateGunnyLoadout(w http.ResponseWriter, r *http.Request, st *state.AppSta
 			rm.Players[seatIdx].AvatarID = gunny.AvatarID(aRaw)
 		}
 	}
-	if (body.Team == 1 || body.Team == 2) && rm.Mode != gunny.ModeBossRaid {
+	if (body.Team == 1 || body.Team == 2) && rm.Mode != gunny.ModeBossRaid && rm.PvPFormat != gunny.PvPFormatFFA {
 		rm.Players[seatIdx].Team = body.Team
 	}
 	if rm.HostActorID == callerID {
-		if mRaw := strings.ToLower(strings.TrimSpace(body.MapID)); mRaw != "" {
-			if gunny.IsValidMapID(gunny.MapID(mRaw)) {
-				rm.MapID = gunny.MapID(mRaw)
-			}
+		explicitMap := strings.ToLower(strings.TrimSpace(body.MapID))
+		if explicitMap != "" && gunny.IsValidMapID(gunny.MapID(explicitMap)) {
+			rm.MapID = gunny.MapID(explicitMap)
 		}
-		if bRaw := strings.ToLower(strings.TrimSpace(body.BossID)); bRaw != "" && rm.Mode == gunny.ModeBossRaid {
-			if gunny.IsValidBossID(gunny.BossID(bRaw)) {
-				rm.BossID = gunny.BossID(bRaw)
+		if rm.Mode == gunny.ModeBossRaid {
+			prevBoss := rm.BossID
+			if pmRaw := strings.TrimSpace(body.PvEMode); pmRaw != "" {
+				rm.PvEMode = gunny.NormalizePvEMode(gunny.PvEMode(pmRaw))
+				if rm.PvEMode == gunny.PvEModeBossRush {
+					rm.BossRushCount = gunny.NormalizeBossRushCount(maxIntVal(body.BossRushCount, rm.BossRushCount))
+					rm.BossID = gunny.BossRushSequence(rm.BossRushCount)[0]
+				}
+			}
+			if body.BossRushCount > 0 && rm.PvEMode == gunny.PvEModeBossRush {
+				rm.BossRushCount = gunny.NormalizeBossRushCount(body.BossRushCount)
+			}
+			if bRaw := strings.ToLower(strings.TrimSpace(body.BossID)); bRaw != "" && rm.PvEMode != gunny.PvEModeBossRush {
+				if gunny.IsValidBossID(gunny.BossID(bRaw)) {
+					rm.BossID = gunny.BossID(bRaw)
+				}
+			}
+			if explicitMap == "" && rm.BossID != prevBoss {
+				rm.MapID = gunny.GetBossSpec(rm.BossID).MapID
+			}
+			if body.MaxPlayers >= 1 && body.MaxPlayers <= 4 && body.MaxPlayers >= len(rm.Players) {
+				rm.MaxPlayers = body.MaxPlayers
+			}
+		} else {
+			if body.MaxPlayers >= 2 && body.MaxPlayers <= 4 && body.MaxPlayers >= len(rm.Players) {
+				rm.MaxPlayers = body.MaxPlayers
+			}
+			pfRaw := strings.TrimSpace(body.PvPFormat)
+			if body.MaxPlayers > 0 || pfRaw != "" {
+				candidate := rm.PvPFormat
+				if pfRaw != "" {
+					candidate = gunny.PvPFormat(pfRaw)
+				}
+				nextFmt := gunny.NormalizePvPFormat(candidate, rm.Mode, rm.MaxPlayers)
+				if nextFmt != rm.PvPFormat {
+					rm.PvPFormat = nextFmt
+					for i := range rm.Players {
+						if rm.PvPFormat == gunny.PvPFormatFFA {
+							rm.Players[i].Team = (i % 4) + 1
+						} else {
+							rm.Players[i].Team = (i % 2) + 1
+						}
+					}
+				}
 			}
 		}
 	}
@@ -720,101 +795,9 @@ func stepGunnyAI(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 	apperr.WriteExpressJSON(w, http.StatusOK, gunnyStepAIResponse{Room: snap, Acted: acted})
 }
 
-// GET /api/minigames/gunny/leaderboard
-func getGunnyLeaderboard(w http.ResponseWriter, r *http.Request, st *state.AppState) {
-	if !allowLimit(w, r, st, "mg:gunny:leaderboard", 120, time.Minute) {
-		return
+func maxIntVal(a, b int) int {
+	if a > b {
+		return a
 	}
-	ident, appErr := resolveCallerIdentity(r, st, false)
-	if appErr != nil {
-		appErr.WriteResponse(w)
-		return
-	}
-	params := mgmodel.GunnyLeaderboardQuery{
-		Filter: r.URL.Query().Get("filter"),
-		Sort:   r.URL.Query().Get("sort"),
-		Limit:  parseIntQueryParam(r, "limit", mgmodel.DefaultGunnyLeaderboardSize),
-		Offset: parseIntQueryParam(r, "offset", 0),
-	}.Normalize()
-
-	mgr := gunnyManagerForState(st)
-	if st == nil || st.DB == nil {
-		resp := mgr.queryMemGunnyLeaderboard(params, ident)
-		apperr.SetCacheControl(w, apperr.CacheControlPrivateNoStore)
-		apperr.WriteExpressJSON(w, http.StatusOK, resp)
-		return
-	}
-
-	ctx := r.Context()
-	page, qErr := cachedLeaderboardPage(
-		ctx, st,
-		redisclient.KeyMinigameGunnyLeaderboardVersion,
-		func(ver uint64) string { return redisclient.KeyMinigameGunnyLeaderboard(ver, params.CacheSignature()) },
-		func() (mgmodel.GunnyLeaderboardPage, *apperr.AppError) {
-			return mgmodel.QueryGunnyLeaderboard(ctx, st.DB, params)
-		},
-	)
-	if qErr != nil {
-		qErr.WriteResponse(w)
-		return
-	}
-
-	var myEntry *mgmodel.GunnyLeaderboardEntry
-	if ident != nil {
-		me, meErr := mgmodel.QueryMyGunnyLeaderboardEntry(ctx, st.DB, params, ident.PlayerType, ident.PlayerID)
-		if meErr == nil {
-			myEntry = me
-		}
-	}
-
-	apperr.SetCacheControl(w, apperr.CacheControlPrivateNoStore)
-	apperr.WriteExpressJSON(w, http.StatusOK, mgmodel.GunnyLeaderboardResponse{
-		Entries: page.Entries,
-		MyEntry: myEntry,
-		Total:   page.Total,
-		Limit:   page.Limit,
-		Offset:  page.Offset,
-		Filter:  page.Filter,
-		Sort:    page.Sort,
-	})
-}
-
-// GET /api/minigames/gunny/history
-func getGunnyHistory(w http.ResponseWriter, r *http.Request, st *state.AppState) {
-	if !allowLimit(w, r, st, "mg:gunny:history", 120, time.Minute) {
-		return
-	}
-	ident, appErr := resolveCallerIdentity(r, st, false)
-	if appErr != nil {
-		appErr.WriteResponse(w)
-		return
-	}
-	limit := parseIntQueryParam(r, "limit", 20)
-	offset := parseIntQueryParam(r, "offset", 0)
-	if ident == nil {
-		apperr.WriteExpressJSON(w, http.StatusOK, gunnyHistoryResponse{Matches: []mgmodel.GunnyMatchHistoryItem{}, Total: 0})
-		return
-	}
-
-	mgr := gunnyManagerForState(st)
-	if st == nil || st.DB == nil {
-		key := ident.PlayerType + ":" + ident.PlayerID.String()
-		mgr.memMu.RLock()
-		all := mgr.memHistory[key]
-		mgr.memMu.RUnlock()
-		slice, total := paginateSlice(all, limit, offset)
-		apperr.WriteExpressJSON(w, http.StatusOK, gunnyHistoryResponse{Matches: slice, Total: total})
-		return
-	}
-
-	matches, total, qErr := mgmodel.QueryGunnyMatchHistory(r.Context(), st.DB, ident.PlayerType, ident.PlayerID, limit, offset)
-	if qErr != nil {
-		qErr.WriteResponse(w)
-		return
-	}
-	apperr.SetCacheControl(w, apperr.CacheControlPrivateNoStore)
-	apperr.WriteExpressJSON(w, http.StatusOK, gunnyHistoryResponse{
-		Matches: matches,
-		Total:   total,
-	})
+	return b
 }

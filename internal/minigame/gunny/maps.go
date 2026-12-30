@@ -2,7 +2,8 @@ package gunny
 
 import "math"
 
-// MapSpec defines one of the 5 iconic Gunny II arenas (Section 3.3).
+// MapSpec defines one of the 5 iconic Gunny II arenas (Section 3.3),
+// with 4 validated Team 1 spawns, 4 Team 2 spawns, and 4 spread FFA spawns.
 type MapSpec struct {
 	ID            MapID   `json:"id"`
 	NameVi        string  `json:"nameVi"`
@@ -16,6 +17,8 @@ type MapSpec struct {
 	Team1SpawnsY  []int   `json:"team1SpawnsY"`
 	Team2SpawnsX  []int   `json:"team2SpawnsX"`
 	Team2SpawnsY  []int   `json:"team2SpawnsY"`
+	FfaSpawnsX    []int   `json:"ffaSpawnsX"`
+	FfaSpawnsY    []int   `json:"ffaSpawnsY"`
 	BossSpawnX    int     `json:"bossSpawnX"`
 	BossSpawnY    int     `json:"bossSpawnY"`
 	DefaultBossID BossID  `json:"defaultBossId,omitempty"`
@@ -25,39 +28,46 @@ var mapCatalog = map[MapID]MapSpec{
 	MapBridge: {
 		ID: MapBridge, NameVi: "Cầu Treo Gà Rừng", NameEn: "Jungle Suspension Bridge",
 		Weight: MapWeight, DragIndex: MapDrag, WindMinTenths: -35, WindMaxTenths: 35, WindStepMax: 10,
-		Team1SpawnsX: []int{250, 430}, Team1SpawnsY: []int{450, 470},
-		Team2SpawnsX: []int{1330, 1150}, Team2SpawnsY: []int{450, 470},
-		BossSpawnX: 1290, BossSpawnY: 450,
+		Team1SpawnsX: []int{150, 260, 360, 500}, Team1SpawnsY: []int{475, 475, 495, 535},
+		Team2SpawnsX: []int{1450, 1340, 1240, 1100}, Team2SpawnsY: []int{475, 475, 495, 535},
+		FfaSpawnsX: []int{190, 580, 1020, 1410}, FfaSpawnsY: []int{475, 525, 525, 475},
+		BossSpawnX: 1430, BossSpawnY: 470,
+		DefaultBossID: BossSkyDragon,
 	},
 	MapGulu: {
 		ID: MapGulu, NameVi: "Vương Quốc Gà", NameEn: "Gulu Chicken Kingdom",
 		Weight: MapWeight, DragIndex: MapDrag, WindMinTenths: -32, WindMaxTenths: 32, WindStepMax: 10,
-		Team1SpawnsX: []int{240, 420}, Team1SpawnsY: []int{500, 500},
-		Team2SpawnsX: []int{1320, 1140}, Team2SpawnsY: []int{480, 500},
-		BossSpawnX: 1260, BossSpawnY: 460,
+		Team1SpawnsX: []int{150, 270, 390, 500}, Team1SpawnsY: []int{530, 530, 530, 530},
+		Team2SpawnsX: []int{1440, 1320, 1180, 960}, Team2SpawnsY: []int{485, 485, 485, 485},
+		FfaSpawnsX: []int{170, 500, 880, 1380}, FfaSpawnsY: []int{530, 530, 480, 485},
+		BossSpawnX: 1280, BossSpawnY: 460,
 		DefaultBossID: BossGuluKing,
 	},
 	MapAntCave: {
 		ID: MapAntCave, NameVi: "Hang Kiến Cổ Đại", NameEn: "Ancient Ant Cave",
 		Weight: MapWeight, DragIndex: MapDrag, WindMinTenths: -25, WindMaxTenths: 25, WindStepMax: 9,
-		Team1SpawnsX: []int{240, 430}, Team1SpawnsY: []int{510, 430},
-		Team2SpawnsX: []int{1300, 1120}, Team2SpawnsY: []int{470, 520},
+		Team1SpawnsX: []int{145, 265, 420, 540}, Team1SpawnsY: []int{550, 550, 445, 445},
+		Team2SpawnsX: []int{1440, 1310, 1150, 840}, Team2SpawnsY: []int{485, 485, 490, 430},
+		FfaSpawnsX: []int{180, 460, 830, 1360}, FfaSpawnsY: []int{550, 445, 430, 485},
 		BossSpawnX: 1310, BossSpawnY: 440,
 		DefaultBossID: BossAntQueen,
 	},
 	MapIcePeak: {
 		ID: MapIcePeak, NameVi: "Băng Đảo Tuyết Sơn", NameEn: "Frost Peak Citadel",
 		Weight: MapWeight, DragIndex: MapDrag, WindMinTenths: -40, WindMaxTenths: 40, WindStepMax: 13,
-		Team1SpawnsX: []int{250, 450}, Team1SpawnsY: []int{470, 430},
-		Team2SpawnsX: []int{1340, 1130}, Team2SpawnsY: []int{470, 430},
-		BossSpawnX: 1290, BossSpawnY: 450,
+		Team1SpawnsX: []int{150, 270, 410, 670}, Team1SpawnsY: []int{500, 500, 480, 455},
+		Team2SpawnsX: []int{1450, 1330, 1190, 930}, Team2SpawnsY: []int{500, 500, 480, 455},
+		FfaSpawnsX: []int{180, 535, 1065, 1420}, FfaSpawnsY: []int{500, 515, 515, 500},
+		BossSpawnX: 1410, BossSpawnY: 460,
+		DefaultBossID: BossFrostEmpress,
 	},
 	MapVolcano: {
 		ID: MapVolcano, NameVi: "Pháo Đài Hắc Ám", NameEn: "Dark Magma Fortress",
 		Weight: MapWeight, DragIndex: MapDrag, WindMinTenths: -38, WindMaxTenths: 38, WindStepMax: 11,
-		Team1SpawnsX: []int{240, 420}, Team1SpawnsY: []int{490, 500},
-		Team2SpawnsX: []int{1320, 1150}, Team2SpawnsY: []int{480, 500},
-		BossSpawnX: 1250, BossSpawnY: 470,
+		Team1SpawnsX: []int{140, 255, 375, 485}, Team1SpawnsY: []int{515, 515, 515, 520},
+		Team2SpawnsX: []int{1440, 1320, 1170, 810}, Team2SpawnsY: []int{495, 495, 495, 475},
+		FfaSpawnsX: []int{180, 580, 810, 1360}, FfaSpawnsY: []int{515, 535, 475, 495},
+		BossSpawnX: 1280, BossSpawnY: 470,
 		DefaultBossID: BossMathias,
 	},
 }

@@ -70,12 +70,12 @@ func RecordCompletedGunnyMatch(ctx context.Context, pool *pgxpool.Pool, rec Gunn
 	tag, err := tx.Exec(
 		ctx,
 		`INSERT INTO minigame_gunny_matches (
-		     id, room_code, mode, map_id, boss_id, bot_difficulty, verified_result_json,
+		     id, room_code, mode, pve_mode, pvp_format, map_id, boss_id, bot_difficulty, verified_result_json,
 		     winner_player_type, winner_player_id, winner_name,
 		     total_turns, duration_seconds, created_at, finished_at
-		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
 		 ON CONFLICT (id) DO NOTHING`,
-		rec.MatchID, rec.RoomCode, rec.Mode, rec.MapID, rec.BossID, rec.BotDifficulty, verifiedRaw,
+		rec.MatchID, rec.RoomCode, rec.Mode, rec.PvEMode, rec.PvPFormat, rec.MapID, rec.BossID, rec.BotDifficulty, verifiedRaw,
 		rec.WinnerPlayerType, rec.WinnerPlayerID, rec.WinnerName,
 		rec.TotalTurns, rec.DurationSeconds, rec.CreatedAt.UTC(), rec.FinishedAt.UTC(),
 	)
@@ -378,7 +378,7 @@ func QueryGunnyMatchHistory(
 
 	rows, err := q.Query(
 		ctx,
-		`SELECT m.id, m.room_code, m.mode, m.map_id, m.boss_id, m.bot_difficulty,
+		`SELECT m.id, m.room_code, m.mode, m.pve_mode, m.pvp_format, m.map_id, m.boss_id, m.bot_difficulty,
 		        m.winner_name, m.winner_player_type, m.total_turns, m.duration_seconds,
 		        mp.team, mp.weapon_id, mp.avatar_id, mp.placement,
 		        mp.damage_dealt, mp.kills, mp.pit_kos, mp.boss_killed,
@@ -401,12 +401,14 @@ func QueryGunnyMatchHistory(
 		var (
 			item       GunnyMatchHistoryItem
 			matchID    uuid.UUID
+			pveMode    string
+			pvpFormat  string
 			bossID     string
 			botDiff    string
 			finishedAt time.Time
 		)
 		if err := rows.Scan(
-			&matchID, &item.RoomCode, &item.Mode, &item.MapID, &bossID, &botDiff,
+			&matchID, &item.RoomCode, &item.Mode, &pveMode, &pvpFormat, &item.MapID, &bossID, &botDiff,
 			&item.WinnerName, &item.WinnerPlayerType, &item.TotalTurns, &item.DurationSeconds,
 			&item.Team, &item.WeaponID, &item.AvatarID, &item.Placement,
 			&item.DamageDealt, &item.Kills, &item.PitKOs, &item.BossKilled,
@@ -418,6 +420,14 @@ func QueryGunnyMatchHistory(
 		item.ID = matchID.String()
 		item.MatchID = matchID.String()
 		item.Won = item.Placement == 1 && item.WinnerName != ""
+		if pveMode != "" {
+			pm := pveMode
+			item.PvEMode = &pm
+		}
+		if pvpFormat != "" {
+			pf := pvpFormat
+			item.PvPFormat = &pf
+		}
 		if bossID != "" {
 			b := bossID
 			item.BossID = &b

@@ -15,15 +15,36 @@ func NewGame(cfg NewGameConfig) (*GameState, error) {
 	if mode != ModeSoloPvP && mode != ModeOnlinePvP && mode != ModeBossRaid {
 		mode = ModeSoloPvP
 	}
+	pvpFormat := NormalizePvPFormat(cfg.PvPFormat, mode, len(cfg.Players))
+	pveMode := PvEMode("")
+	bossRushCount := 0
+	bossWaveIndex := 0
+	bossWaveTotal := 0
+	raidTurnLimit := 0
 
 	bossID := cfg.BossID
 	mapID := cfg.MapID
 	if mode == ModeBossRaid {
-		if !IsValidBossID(bossID) {
-			bossID = BossAntQueen
+		pveMode = NormalizePvEMode(cfg.PvEMode)
+		if pveMode == PvEModeBossRush {
+			bossRushCount = NormalizeBossRushCount(cfg.BossRushCount)
+			seq := BossRushSequence(bossRushCount)
+			bossWaveIndex = 1
+			bossWaveTotal = len(seq)
+			bossID = seq[0]
+			if !IsValidMapID(mapID) {
+				mapID = GetBossSpec(bossID).MapID
+			}
+		} else {
+			if !IsValidBossID(bossID) {
+				bossID = BossAntQueen
+			}
+			if !IsValidMapID(mapID) {
+				mapID = GetBossSpec(bossID).MapID
+			}
 		}
-		if !IsValidMapID(mapID) {
-			mapID = GetBossSpec(bossID).MapID
+		if pveMode == PvEModeTimedRaid {
+			raidTurnLimit = DefaultTimedRaidTurnLimit
 		}
 	} else {
 		bossID = ""
@@ -46,31 +67,44 @@ func NewGame(cfg NewGameConfig) (*GameState, error) {
 	ms := GetMapSpec(mapID)
 
 	g := &GameState{
-		ID:            cfg.GameID,
-		RoomCode:      cfg.RoomCode,
-		Mode:          mode,
-		MapID:         mapID,
-		BossID:        bossID,
-		BotDifficulty: diff,
-		TerrainSeed:   seed,
-		Phase:         PhasePlaying,
-		TurnNumber:    0,
-		TurnMods:      DefaultTurnModifiers(),
-		Actors:        make([]ActorState, 0, len(cfg.Players)+2),
-		Craters:       []CraterRecord{},
-		CrystalWalls:  []CrystalWall{},
-		Events:        make([]GameEvent, 0, 16),
-		Terrain:       terrain,
-		RNG:           rng,
+		ID:             cfg.GameID,
+		RoomCode:       cfg.RoomCode,
+		Mode:           mode,
+		PvPFormat:      pvpFormat,
+		PvEMode:        pveMode,
+		BossRushCount:  bossRushCount,
+		MapID:          mapID,
+		BossID:         bossID,
+		BotDifficulty:  diff,
+		TerrainSeed:    seed,
+		Phase:          PhasePlaying,
+		TurnNumber:     0,
+		TurnMods:       DefaultTurnModifiers(),
+		Actors:         make([]ActorState, 0, len(cfg.Players)+4),
+		Craters:        []CraterRecord{},
+		CrystalWalls:   []CrystalWall{},
+		HazardZones:    []HazardZone{},
+		ActiveMutators: []string{},
+		BossWaveIndex:  bossWaveIndex,
+		BossWaveTotal:  bossWaveTotal,
+		RaidTurnLimit:  raidTurnLimit,
+		Events:         make([]GameEvent, 0, 16),
+		Terrain:        terrain,
+		RNG:            rng,
+		SquadSize:      clampSquadSize(len(cfg.Players)),
 	}
 
-	// Place human and bot player actors on team spawns.
+	// Place 1-4 human and bot player actors on validated team or FFA spawns.
 	t1Idx := 0
 	t2Idx := 0
 	for seat, pc := range cfg.Players {
 		team := pc.Team
 		if mode == ModeBossRaid {
 			team = 1
+		} else if pvpFormat == PvPFormatFFA {
+			if team < 1 || team > 4 {
+				team = (seat % 4) + 1
+			}
 		} else if team != 1 && team != 2 {
 			if seat%2 == 0 {
 				team = 1
@@ -80,20 +114,23 @@ func NewGame(cfg NewGameConfig) (*GameState, error) {
 		}
 
 		var spawnX, spawnHintY, facing int
-		if team == 1 {
+		if pvpFormat == PvPFormatFFA && mode != ModeBossRaid && len(ms.FfaSpawnsX) > 0 {
+			idx := seat % len(ms.FfaSpawnsX)
+			spawnX = ms.FfaSpawnsX[idx]
+			spawnHintY = ms.FfaSpawnsY[idx]
+			if spawnX > WorldWidth/2 {
+				facing = -1
+			} else {
+				facing = 1
+			}
+		} else if team == 1 {
 			spawnX = ms.Team1SpawnsX[t1Idx%len(ms.Team1SpawnsX)]
 			spawnHintY = ms.Team1SpawnsY[t1Idx%len(ms.Team1SpawnsY)]
-			if t1Idx >= len(ms.Team1SpawnsX) {
-				spawnX += (t1Idx - len(ms.Team1SpawnsX) + 1) * 44
-			}
 			facing = 1
 			t1Idx++
 		} else {
 			spawnX = ms.Team2SpawnsX[t2Idx%len(ms.Team2SpawnsX)]
 			spawnHintY = ms.Team2SpawnsY[t2Idx%len(ms.Team2SpawnsY)]
-			if t2Idx >= len(ms.Team2SpawnsX) {
-				spawnX -= (t2Idx - len(ms.Team2SpawnsX) + 1) * 44
-			}
 			facing = -1
 			t2Idx++
 		}
@@ -177,17 +214,13 @@ func NewGame(cfg NewGameConfig) (*GameState, error) {
 		boss := SpawnBossActor(g, bossID, len(g.Actors))
 		g.Actors = append(g.Actors, boss)
 	} else {
-		// Validate both teams have at least 1 actor in PvP.
-		hasT1, hasT2 := false, false
+		// Validate at least 2 distinct teams exist in PvP (supports 1v1, 2v2, 3P/4P FFA).
+		teamsSeen := make(map[int]bool, 4)
 		for i := range g.Actors {
-			if g.Actors[i].Team == 1 {
-				hasT1 = true
-			} else if g.Actors[i].Team == 2 {
-				hasT2 = true
-			}
+			teamsSeen[g.Actors[i].Team] = true
 		}
-		if !hasT1 || !hasT2 {
-			return nil, fmt.Errorf("%w: cần ít nhất 1 xạ thủ mỗi phe", ErrInvalidConfig)
+		if len(teamsSeen) < 2 {
+			return nil, fmt.Errorf("%w: cần ít nhất 2 phe để bắt đầu trận PvP", ErrInvalidConfig)
 		}
 	}
 
@@ -315,7 +348,14 @@ func (g *GameState) applySkip(actorIdx int) error {
 	actor := &g.Actors[actorIdx]
 	g.LastShotReplay = nil
 	actor.Delay += 100
-	actor.Dander = minInt(MaxDander, actor.Dander+40)
+	dGain := 40
+	if g.HasMutator(MutatorOverchargeDander) {
+		dGain = 80
+	}
+	actor.Dander = minInt(MaxDander, actor.Dander+dGain)
+	if g.Mode == ModeBossRaid && g.PvEMode == PvEModeTimedRaid && actor.Team == 1 && actor.Kind == ActorKindPlayer {
+		g.RaidTurnsUsed++
+	}
 	g.pushEvent("info", actor.ID,
 		fmt.Sprintf("%s bỏ lượt (+40 Nộ, +100 Delay)", actor.DisplayName),
 		fmt.Sprintf("%s skipped turn (+40 Dander, +100 Delay)", actor.DisplayName))
@@ -391,6 +431,9 @@ func (g *GameState) executeFire(actorIdx int, act ActionPayload) error {
 		if ballCount > 1 {
 			damagePlus *= 1.0 / (0.65 + 0.35*float64(ballCount))
 		}
+	}
+	if !isFly && !isFrost && craterR > 0 && g.HasMutator(MutatorFragileEarth) {
+		craterR = int(math.Round(float64(craterR) * 1.35))
 	}
 
 	ballParams := BallPhysicsParams{
@@ -554,9 +597,27 @@ func (g *GameState) executeFire(actorIdx int, act ActionPayload) error {
 
 	g.LastShotReplay = replay
 
-	// Firing grants +25 Dander (unless POW was fired this turn).
+	// Evaluate Boss phase transitions immediately if player burst crossed a threshold!
+	if g.Mode == ModeBossRaid {
+		for bi := range g.Actors {
+			if g.Actors[bi].Alive && g.Actors[bi].Kind == ActorKindBoss {
+				CheckBossPhaseTransition(g, bi, replay)
+			}
+		}
+	}
+
+	// Firing grants +25 Dander (or +50 under Overcharge Dander mutator).
 	if !isPow && actor.Alive {
-		actor.Dander = minInt(MaxDander, actor.Dander+25)
+		dGain := 25
+		if g.HasMutator(MutatorOverchargeDander) {
+			dGain = 50
+		}
+		actor.Dander = minInt(MaxDander, actor.Dander+dGain)
+	}
+
+	// Track Timed Raid squad turn usage (check expiry before advancing turn if boss still lives).
+	if g.Mode == ModeBossRaid && g.PvEMode == PvEModeTimedRaid && actor.Team == 1 && actor.Kind == ActorKindPlayer {
+		g.RaidTurnsUsed++
 	}
 
 	// Exact CTB Fire Delay: baseDelay + weapon.delay + sum(usedItems.delay) + min(turnSecondsUsed, 20) * 15.
@@ -570,248 +631,4 @@ func (g *GameState) executeFire(actorIdx int, act ActionPayload) error {
 
 	g.advanceTurn()
 	return nil
-}
-
-// StepAI executes one AI turn if the active actor is a bot, boss, or minion.
-func (g *GameState) StepAI() (bool, error) {
-	if g.Phase == PhaseGameOver {
-		return false, nil
-	}
-	idx := g.findActorIndex(g.ActiveActorID)
-	if idx < 0 {
-		return false, nil
-	}
-	active := &g.Actors[idx]
-	if !active.Alive {
-		g.advanceTurn()
-		return true, nil
-	}
-
-	switch active.Kind {
-	case ActorKindBoss:
-		ExecuteBossTurn(g, idx)
-		g.advanceTurn()
-		return true, nil
-	case ActorKindMinion:
-		ExecuteMinionTurn(g, idx)
-		g.advanceTurn()
-		return true, nil
-	case ActorKindPlayer:
-		if !active.IsBot {
-			return false, nil
-		}
-		if err := DecideAndExecuteBotTurn(g, idx); err != nil {
-			return false, err
-		}
-		return true, nil
-	default:
-		return false, nil
-	}
-}
-
-func (g *GameState) advanceTurn() {
-	if g.checkVictory() {
-		return
-	}
-	ms := GetMapSpec(g.MapID)
-
-	for guard := 0; guard < 16; guard++ {
-		if g.TurnNumber >= MaxMatchTurns {
-			g.resolveTurnCap()
-			return
-		}
-		// Pick living actor with minimum CTB Delay (tie-break by seat order).
-		nextIdx := -1
-		minDelay := math.MaxInt32
-		for i := range g.Actors {
-			if !g.Actors[i].Alive {
-				continue
-			}
-			if g.Actors[i].Delay < minDelay {
-				minDelay = g.Actors[i].Delay
-				nextIdx = i
-			}
-		}
-		if nextIdx < 0 {
-			g.resolveTurnCap()
-			return
-		}
-
-		// Subtract minDelay from all living actors.
-		for i := range g.Actors {
-			if g.Actors[i].Alive {
-				g.Actors[i].Delay -= minDelay
-				if g.Actors[i].Delay < 0 {
-					g.Actors[i].Delay = 0
-				}
-			}
-		}
-
-		g.TurnNumber++
-		active := &g.Actors[nextIdx]
-		g.ActiveActorID = active.ID
-		g.TurnMods = DefaultTurnModifiers()
-
-		// Step wind random walk on player & boss turns (not every tiny minion).
-		if active.Kind != ActorKindMinion {
-			g.WindTenths, g.NextWindTenths = StepWindRandomWalk(
-				g.WindTenths, g.NextWindTenths, g.RNG,
-				ms.WindMinTenths, ms.WindMaxTenths, ms.WindStepMax,
-			)
-		}
-
-		// Start-of-turn Burn DoT (non-lethal floor at 1 HP).
-		if active.Status.BurnTurns > 0 {
-			burn := active.Status.BurnDamage
-			if burn <= 0 {
-				burn = 95
-			}
-			if active.HP > 1 {
-				active.HP = maxInt(1, active.HP-burn)
-			}
-			active.Status.BurnTurns--
-			g.pushEvent("info", active.ID,
-				fmt.Sprintf("%s chịu -%d HP sát thương Thiêu Đốt!", active.DisplayName, burn),
-				fmt.Sprintf("%s took -%d Burn damage!", active.DisplayName, burn))
-		}
-
-		// Decrement cooldowns and timed buffs.
-		if active.FlyCooldown > 0 {
-			active.FlyCooldown--
-		}
-		if active.Status.StealthTurns > 0 {
-			active.Status.StealthTurns--
-		}
-		if active.Status.NoHoleTurns > 0 {
-			active.Status.NoHoleTurns--
-		}
-		if active.Status.SealedTurns > 0 {
-			active.Status.SealedTurns--
-		}
-
-		// Frozen turn auto-skip: adds full turn-equivalent delay and decrements FrozenTurns
-		// so a 2-turn Frost leaves target visibly frozen during the attacker's follow-up turn.
-		if active.Status.FrozenTurns > 0 {
-			active.Status.FrozenTurns--
-			active.Delay += CalcBaseDelay(active.Agility, active.Attack) + 300
-			g.pushEvent("info", active.ID,
-				fmt.Sprintf("%s đang bị Đóng Băng và mất lượt!", active.DisplayName),
-				fmt.Sprintf("%s is Frozen and skips turn!", active.DisplayName))
-			if g.checkVictory() {
-				return
-			}
-			continue
-		}
-
-		// Reset turn Energy (minus 50 if fatigued).
-		fatigued := active.Status.FatigueTurns > 0
-		if active.Status.FatigueTurns > 0 {
-			active.Status.FatigueTurns--
-		}
-		active.MaxEnergy = CalcMaxEnergy(active.Agility, fatigued)
-		active.Energy = active.MaxEnergy
-		return
-	}
-}
-
-func (g *GameState) checkVictory() bool {
-	if g.Phase == PhaseGameOver {
-		return true
-	}
-
-	if g.Mode == ModeBossRaid {
-		bossAlive := false
-		team1Alive := false
-		for i := range g.Actors {
-			a := &g.Actors[i]
-			if a.Kind == ActorKindBoss && a.Alive {
-				bossAlive = true
-			}
-			if a.Team == 1 && a.Kind == ActorKindPlayer && a.Alive {
-				team1Alive = true
-			}
-		}
-		if !bossAlive {
-			// Boss defeated -> Team 1 wins! Clear remaining minions.
-			for i := range g.Actors {
-				if g.Actors[i].Kind == ActorKindMinion {
-					g.Actors[i].Alive = false
-					g.Actors[i].HP = 0
-				}
-			}
-			g.finishMatch(1, "boss_defeated")
-			return true
-		}
-		if !team1Alive {
-			g.finishMatch(2, "raid_wiped")
-			return true
-		}
-		return false
-	}
-
-	t1Alive, t2Alive := false, false
-	for i := range g.Actors {
-		a := &g.Actors[i]
-		if !a.Alive {
-			continue
-		}
-		if a.Team == 1 {
-			t1Alive = true
-		} else if a.Team == 2 {
-			t2Alive = true
-		}
-	}
-	if t1Alive && !t2Alive {
-		g.finishMatch(1, "team_eliminated")
-		return true
-	}
-	if t2Alive && !t1Alive {
-		g.finishMatch(2, "team_eliminated")
-		return true
-	}
-	if !t1Alive && !t2Alive {
-		g.finishMatch(0, "double_ko")
-		return true
-	}
-	return false
-}
-
-func (g *GameState) resolveTurnCap() {
-	t1HP, t2HP := 0, 0
-	for i := range g.Actors {
-		a := &g.Actors[i]
-		if !a.Alive {
-			continue
-		}
-		if a.Team == 1 {
-			t1HP += a.HP
-		} else if a.Team == 2 {
-			t2HP += a.HP
-		}
-	}
-	winner := 0
-	reason := "turn_limit_draw"
-	if t1HP > t2HP {
-		winner = 1
-		reason = "turn_limit"
-	} else if t2HP > t1HP {
-		winner = 2
-		reason = "turn_limit"
-	}
-	g.finishMatch(winner, reason)
-}
-
-func (g *GameState) finishMatch(winnerTeam int, reason string) {
-	g.Phase = PhaseGameOver
-	g.WinnerTeam = winnerTeam
-	g.EndReason = reason
-	g.FinalStandings = ComputeFinalStandings(g)
-	if winnerTeam == 0 || (g.Mode == ModeBossRaid && winnerTeam == 2) {
-		g.WinnerID = ""
-	} else if len(g.FinalStandings) > 0 {
-		g.WinnerID = g.FinalStandings[0].PlayerID
-	}
-	g.pushEvent("system", g.WinnerID,
-		fmt.Sprintf("Trận đấu kết thúc! Đội %d giành chiến thắng!", winnerTeam),
-		fmt.Sprintf("Match finished! Team %d wins!", winnerTeam))
 }

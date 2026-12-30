@@ -87,3 +87,14 @@ CREATE INDEX IF NOT EXISTS idx_minigame_gunny_lb_type_elo
 ALTER TABLE minigame_gunny_matches ALTER COLUMN id SET DEFAULT cnc_uuidv7();
 ALTER TABLE minigame_gunny_match_players ALTER COLUMN id SET DEFAULT cnc_uuidv7();
 `
+
+// MinigameGunnyV2SchemaSQL adds optional Gunny v2 match metadata columns (pve_mode, pvp_format)
+// idempotently without modifying the existing mode CHECK constraint or leaderboard schema.
+const MinigameGunnyV2SchemaSQL = `
+ALTER TABLE minigame_gunny_matches
+    ADD COLUMN IF NOT EXISTS pve_mode TEXT NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS pvp_format TEXT NOT NULL DEFAULT '';
+
+CREATE INDEX IF NOT EXISTS idx_minigame_gunny_matches_pve_mode
+    ON minigame_gunny_matches (mode, pve_mode, finished_at DESC);
+`

@@ -38,7 +38,7 @@ func VerifyGunny(g *gunny.GameState, durationSec int, now time.Time) VerifiedMat
 	hpDetail := "all actors within [0, maxHp]"
 	aliveOK := true
 	aliveDetail := "alive/dead/pit-ko flags consistent"
-	t1Alive, t2Alive := 0, 0
+	teamAlive := make(map[int]int, 4)
 	bossAlive := false
 	hasBoss := false
 	playerActors := make(map[string]*gunny.ActorState)
@@ -58,10 +58,8 @@ func VerifyGunny(g *gunny.GameState, durationSec int, now time.Time) VerifiedMat
 			if a.Kind == gunny.ActorKindBoss {
 				bossAlive = true
 			}
-			if a.Team == 1 {
-				t1Alive++
-			} else if a.Team == 2 {
-				t2Alive++
+			if a.Team >= 1 && a.Team <= 4 {
+				teamAlive[a.Team]++
 			}
 		} else {
 			if a.HP != 0 {
@@ -86,21 +84,31 @@ func VerifyGunny(g *gunny.GameState, durationSec int, now time.Time) VerifiedMat
 	addCheck(&checks, &violations, "hp_bounds", hpOK, hpDetail)
 	addCheck(&checks, &violations, "alive_ko_consistency", aliveOK, aliveDetail)
 
-	// 3. Draw vs Winner team consistency (mutual-KO double_ko MUST be draw with winnerTeam=nil).
+	// 3. Draw vs Winner team consistency (teams 1..4 supported for 2v2 and 3P/4P FFA).
 	isDraw := g.WinnerTeam == 0
 	var winnerTeamPtr *int
-	if g.WinnerTeam == 1 || g.WinnerTeam == 2 {
+	if g.WinnerTeam >= 1 && g.WinnerTeam <= 4 {
 		wt := g.WinnerTeam
 		winnerTeamPtr = &wt
 	}
 
+	aliveTeamCount := 0
+	soleAliveTeam := 0
+	for tm, cnt := range teamAlive {
+		if cnt > 0 {
+			aliveTeamCount++
+			soleAliveTeam = tm
+		}
+	}
+
 	outcomeConsistent := true
-	outcomeDetail := fmt.Sprintf("winnerTeam=%d endReason=%s t1Alive=%d t2Alive=%d",
-		g.WinnerTeam, g.EndReason, t1Alive, t2Alive)
-	if g.WinnerTeam != 0 && g.WinnerTeam != 1 && g.WinnerTeam != 2 {
+	outcomeDetail := fmt.Sprintf("winnerTeam=%d endReason=%s aliveTeams=%d",
+		g.WinnerTeam, g.EndReason, aliveTeamCount)
+	if g.WinnerTeam < 0 || g.WinnerTeam > 4 {
 		outcomeConsistent = false
 		outcomeDetail = fmt.Sprintf("invalid winnerTeam=%d", g.WinnerTeam)
 	} else if g.Mode == gunny.ModeBossRaid {
+		t1Alive := teamAlive[1]
 		if !hasBoss {
 			outcomeConsistent = false
 			outcomeDetail = "boss_raid match missing boss actor"
@@ -112,23 +120,24 @@ func VerifyGunny(g *gunny.GameState, durationSec int, now time.Time) VerifiedMat
 		} else if g.WinnerTeam == 1 && bossAlive {
 			outcomeConsistent = false
 			outcomeDetail = "team 1 won boss_raid while boss is still alive"
-		} else if g.WinnerTeam == 2 && t1Alive > 0 && g.EndReason == "raid_wiped" {
+		} else if g.WinnerTeam == 2 && t1Alive > 0 && (g.EndReason == "raid_wiped" || g.EndReason == "timed_raid_expired") {
 			outcomeConsistent = false
-			outcomeDetail = "raid_wiped with living team 1 players"
+			outcomeDetail = "raid wipe with living team 1 players"
 		}
 	} else {
 		if isDraw {
-			if (t1Alive > 0 && t2Alive == 0) || (t2Alive > 0 && t1Alive == 0) {
+			if aliveTeamCount == 1 {
 				outcomeConsistent = false
-				outcomeDetail = fmt.Sprintf("declared draw while one team uniquely survived (t1=%d t2=%d)", t1Alive, t2Alive)
+				outcomeDetail = fmt.Sprintf("declared draw while team %d uniquely survived", soleAliveTeam)
 			}
 		} else if g.EndReason == "double_ko" {
 			outcomeConsistent = false
 			outcomeDetail = fmt.Sprintf("double_ko must set winnerTeam=0 (draw), got %d", g.WinnerTeam)
 		} else if g.EndReason == "team_eliminated" {
-			if (g.WinnerTeam == 1 && t2Alive > 0) || (g.WinnerTeam == 2 && t1Alive > 0) {
+			if aliveTeamCount != 1 || soleAliveTeam != g.WinnerTeam {
 				outcomeConsistent = false
-				outcomeDetail = fmt.Sprintf("team_eliminated winner=%d while losing team has living actors", g.WinnerTeam)
+				outcomeDetail = fmt.Sprintf("team_eliminated winner=%d mismatch soleAliveTeam=%d (aliveTeams=%d)",
+					g.WinnerTeam, soleAliveTeam, aliveTeamCount)
 			}
 		}
 	}
@@ -194,13 +203,20 @@ func VerifyGunny(g *gunny.GameState, durationSec int, now time.Time) VerifiedMat
 		addCheck(&checks, &violations, "draw_winner_empty", g.WinnerID == "",
 			fmt.Sprintf("winnerId=%q", g.WinnerID))
 	} else if g.Mode == gunny.ModeBossRaid && g.WinnerTeam == 2 {
-		// Boss victory: no player won; winnerId is empty or boss ID.
+		// Boss victory: prefer the currently living boss (critical for Boss Rush Wave 2-5),
+		// falling back to the last spawned boss actor.
 		winnerID = ""
+		lastBossID := ""
 		for i := range g.Actors {
 			if g.Actors[i].Kind == gunny.ActorKindBoss {
-				winnerID = g.Actors[i].ID
-				break
+				lastBossID = g.Actors[i].ID
+				if g.Actors[i].Alive {
+					winnerID = g.Actors[i].ID
+				}
 			}
+		}
+		if winnerID == "" {
+			winnerID = lastBossID
 		}
 		addCheck(&checks, &violations, "winner_consistent", winnerID != "", fmt.Sprintf("bossWinner=%s", winnerID))
 	} else {
@@ -212,6 +228,11 @@ func VerifyGunny(g *gunny.GameState, durationSec int, now time.Time) VerifiedMat
 	ruleMode := "pvp"
 	if g.Mode == gunny.ModeBossRaid {
 		ruleMode = "boss_raid"
+		if g.PvEMode != "" && g.PvEMode != gunny.PvEModeCampaign {
+			ruleMode = string(g.PvEMode)
+		}
+	} else if g.PvPFormat == gunny.PvPFormatFFA {
+		ruleMode = "ffa"
 	}
 
 	rankedEligible := true

@@ -99,17 +99,30 @@ func GetActorHitbox(a *ActorState) ActorHitbox {
 	}
 }
 
-// GetMathiasWeakPointRect returns the raised bomb crown rect when Mathias is charging rage.
-func GetMathiasWeakPointRect(a *ActorState) *WeakPointRect {
-	if a == nil || a.Kind != ActorKindBoss || a.BossID != BossMathias || a.BossRageState != "charging" {
+// GetBossWeakPointRect returns the exposed glowing weak-point hitbox for any charging Boss
+// (Mathias Bomb Crown, Frost Empress Cryo Core, Sky Dragon Inferno Heart).
+func GetBossWeakPointRect(a *ActorState) *WeakPointRect {
+	if a == nil || a.Kind != ActorKindBoss || a.BossRageState != "charging" {
 		return nil
+	}
+	if a.BossID != BossMathias && a.BossID != BossFrostEmpress && a.BossID != BossSkyDragon {
+		return nil
+	}
+	hh := a.HitboxH
+	if hh <= 0 {
+		hh = 130
 	}
 	return &WeakPointRect{
 		X:      a.X - 38,
-		Y:      a.Y - 178,
+		Y:      a.Y - hh - 48,
 		Width:  76,
 		Height: 50,
 	}
+}
+
+// GetMathiasWeakPointRect is a backward-compatible alias for GetBossWeakPointRect.
+func GetMathiasWeakPointRect(a *ActorState) *WeakPointRect {
+	return GetBossWeakPointRect(a)
 }
 
 // DistanceToHitbox computes Euclidean distance from (px, py) to the closest point on box.
@@ -333,8 +346,8 @@ func SimulateProjectile(in ProjectileSimInput) ProjectileSimOutput {
 					if a.ID == in.ShooterID && step < 4 {
 						continue
 					}
-					// Check Mathias glowing Bomb Crown Weak-Point first!
-					if wp := GetMathiasWeakPointRect(a); wp != nil && a.Team != in.ShooterTeam {
+					// Check Boss glowing Weak-Point first!
+					if wp := GetBossWeakPointRect(a); wp != nil && a.Team != in.ShooterTeam {
 						if sx >= float64(wp.X-6) && sx <= float64(wp.X+wp.Width+6) &&
 							sy >= float64(wp.Y-6) && sy <= float64(wp.Y+wp.Height+6) {
 							points = append(points, TrajectoryPoint{X: round1(sx), Y: round1(sy), T: tNow})

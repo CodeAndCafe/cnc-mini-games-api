@@ -199,6 +199,68 @@ func TestVerifyGunnyValidWinLossDrawAndTampered(t *testing.T) {
 	if resBad.IntegrityPassed || resBad.RankedEligible || len(resBad.Violations) < 3 {
 		t.Fatalf("expected tampered gunny state to fail, got passed=%v violations=%v", resBad.IntegrityPassed, resBad.Violations)
 	}
+
+	// 5. Valid 4P FFA Win by Team 3 + Timed Raid Expiry + Boss Rush Clear
+	gFFA, err := gunny.NewGame(gunny.NewGameConfig{
+		GameID: "gunny-ffa-4p", RoomCode: "FFA004", Mode: gunny.ModeOnlinePvP, PvPFormat: gunny.PvPFormatFFA,
+		MapID: gunny.MapIcePeak, Seed: 55,
+		Players: []gunny.PlayerConfig{
+			{ID: "p1", PlayerType: gunny.PlayerTypeUser, DisplayName: "P1", Team: 1, WeaponID: gunny.WeaponLuudan, AvatarID: gunny.AvatarKnight, CurrentELO: 1200},
+			{ID: "p2", PlayerType: gunny.PlayerTypeBot, DisplayName: "P2", Team: 2, IsBot: true, WeaponID: gunny.WeaponSamset, AvatarID: gunny.AvatarMage},
+			{ID: "p3", PlayerType: gunny.PlayerTypeUser, DisplayName: "P3", Team: 3, WeaponID: gunny.WeaponPhao, AvatarID: gunny.AvatarRanger, CurrentELO: 1200},
+			{ID: "p4", PlayerType: gunny.PlayerTypeBot, DisplayName: "P4", Team: 4, IsBot: true, WeaponID: gunny.WeaponRonglua, AvatarID: gunny.AvatarCyber},
+		},
+	})
+	if err != nil {
+		t.Fatalf("4P FFA NewGame: %v", err)
+	}
+	for _, idx := range []int{0, 1, 3} {
+		gFFA.Actors[idx].HP = 0
+		gFFA.Actors[idx].Alive = false
+		gFFA.Actors[idx].KOReason = "damage"
+	}
+	gFFA.TurnNumber = 14
+	gFFA.Phase = gunny.PhaseGameOver
+	gFFA.WinnerTeam = 3
+	gFFA.EndReason = "team_eliminated"
+	gFFA.FinalStandings = gunny.ComputeFinalStandings(gFFA)
+	gFFA.WinnerID = gFFA.FinalStandings[0].PlayerID
+	resFFA := VerifyGunny(gFFA, 120, fixedNow())
+	if !resFFA.IntegrityPassed || resFFA.WinnerTeam == nil || *resFFA.WinnerTeam != 3 || resFFA.RuleMode != "ffa" {
+		t.Fatalf("expected valid 4P FFA team 3 win, got %+v", resFFA)
+	}
+
+	// 6. Boss Rush Wave 2 wipe must attribute WinnerID to living Wave-2 boss (boss_gulu_king), NOT dead Wave-1 boss!
+	gRushWipe, err := gunny.NewGame(gunny.NewGameConfig{
+		GameID: "gunny-rush-wipe", RoomCode: "RW0002", Mode: gunny.ModeBossRaid, PvEMode: gunny.PvEModeBossRush,
+		BossRushCount: 3, Seed: 77,
+		Players: []gunny.PlayerConfig{
+			{ID: "p1", PlayerType: gunny.PlayerTypeUser, DisplayName: "P1", Team: 1, WeaponID: gunny.WeaponLuudan, AvatarID: gunny.AvatarKnight, CurrentELO: 1200},
+		},
+	})
+	if err != nil {
+		t.Fatalf("BossRush NewGame: %v", err)
+	}
+	// Kill wave 1 ant_queen -> spawns wave 2 gulu_king
+	gRushWipe.Actors[1].HP = 0
+	gRushWipe.Actors[1].Alive = false
+	if !gunny.HandleBossRushWaveAdvance(gRushWipe) {
+		t.Fatal("expected BossRush wave 2 advance")
+	}
+	// Wipe player on wave 2 -> VerifyGunny must pick boss_gulu_king!
+	gRushWipe.Actors[0].HP = 0
+	gRushWipe.Actors[0].Alive = false
+	gRushWipe.Actors[0].KOReason = "damage"
+	gRushWipe.TurnNumber = 12
+	gRushWipe.Phase = gunny.PhaseGameOver
+	gRushWipe.WinnerTeam = 2
+	gRushWipe.EndReason = "raid_wiped"
+	gRushWipe.WinnerID = ""
+	gRushWipe.FinalStandings = gunny.ComputeFinalStandings(gRushWipe)
+	resRushWipe := VerifyGunny(gRushWipe, 90, fixedNow())
+	if !resRushWipe.IntegrityPassed || resRushWipe.WinnerID != "boss_gulu_king" {
+		t.Fatalf("expected Boss Rush wave 2 wipe winnerId=boss_gulu_king, got %+v", resRushWipe)
+	}
 }
 
 func buildFinishedUnoGame(t *testing.T, mode uno.Mode) *uno.GameState {

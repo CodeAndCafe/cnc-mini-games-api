@@ -27,15 +27,36 @@ func defaultELOForGunnyPlayer(pt PlayerType, diff BotDifficulty) int {
 func gunnyModeScoreMultiplier(g *GameState) float64 {
 	switch g.Mode {
 	case ModeOnlinePvP:
+		if g.PvPFormat == PvPFormatFFA {
+			return 1.30
+		}
 		return 1.25
 	case ModeBossRaid:
+		baseMult := 1.10
 		switch g.BossID {
+		case BossSkyDragon:
+			baseMult = 1.55
+		case BossFrostEmpress:
+			baseMult = 1.45
 		case BossMathias:
-			return 1.35
+			baseMult = 1.35
 		case BossGuluKing:
-			return 1.20
+			baseMult = 1.20
+		}
+		switch g.PvEMode {
+		case PvEModeBossRush:
+			if g.BossRushCount >= 5 {
+				return 1.85
+			}
+			return 1.55
+		case PvEModeNightmare:
+			return math.Max(baseMult, 1.65)
+		case PvEModeChaosMutator:
+			return math.Max(baseMult, 1.50)
+		case PvEModeTimedRaid:
+			return math.Max(baseMult, 1.45)
 		default:
-			return 1.10
+			return baseMult
 		}
 	default:
 		switch g.BotDifficulty {
@@ -107,12 +128,21 @@ func ComputeFinalStandings(g *GameState) []PlayerStanding {
 		if g.Mode == ModeBossRaid && won {
 			p.BossKilled = true
 			switch g.BossID {
+			case BossSkyDragon:
+				bossBonus = 3800
+			case BossFrostEmpress:
+				bossBonus = 3200
 			case BossMathias:
 				bossBonus = 2600
 			case BossGuluKing:
 				bossBonus = 1800
 			default:
 				bossBonus = 1200
+			}
+			if g.PvEMode == PvEModeBossRush {
+				bossBonus += maxInt(1, g.BossWaveTotal) * 900
+			} else if g.PvEMode == PvEModeTimedRaid && g.RaidTurnLimit > g.RaidTurnsUsed {
+				bossBonus += (g.RaidTurnLimit - g.RaidTurnsUsed) * 140
 			}
 		}
 
@@ -159,8 +189,25 @@ func ComputeFinalStandings(g *GameState) []PlayerStanding {
 			bossAnchor = 1350.0
 			maxClearDelta = 22
 		case BossMathias:
-			bossAnchor = 1500.0
+			bossAnchor = 1520.0
 			maxClearDelta = 28
+		case BossFrostEmpress:
+			bossAnchor = 1620.0
+			maxClearDelta = 32
+		case BossSkyDragon:
+			bossAnchor = 1720.0
+			maxClearDelta = 36
+		}
+		switch g.PvEMode {
+		case PvEModeNightmare:
+			bossAnchor += 200.0
+			maxClearDelta += 8
+		case PvEModeBossRush:
+			bossAnchor += 150.0
+			maxClearDelta += 6
+		case PvEModeTimedRaid, PvEModeChaosMutator:
+			bossAnchor += 100.0
+			maxClearDelta += 4
 		}
 		for i := range standings {
 			if standings[i].IsBot {
@@ -200,7 +247,7 @@ func ComputeFinalStandings(g *GameState) []PlayerStanding {
 		return standings
 	}
 
-	// PvP ELO: compare each human against opposing team's average ELO.
+	// PvP ELO: use pairwise multi-player ELO for FFA (>2 teams), or opposing team avg for 1v1/2v2.
 	kFactor := 24.0
 	if g.Mode == ModeOnlinePvP {
 		kFactor = 32.0
@@ -215,6 +262,44 @@ func ComputeFinalStandings(g *GameState) []PlayerStanding {
 		if c > 0 {
 			teamAvg[t] /= float64(c)
 		}
+	}
+
+	if g.PvPFormat == PvPFormatFFA || len(teamCnt) > 2 {
+		n := len(standings)
+		if n < 2 {
+			return standings
+		}
+		for i := range standings {
+			if standings[i].IsBot {
+				continue
+			}
+			deltaSum := 0.0
+			for j := range standings {
+				if i == j {
+					continue
+				}
+				actual := 0.5
+				if standings[i].Placement < standings[j].Placement {
+					actual = 1.0
+				} else if standings[i].Placement > standings[j].Placement {
+					actual = 0.0
+				}
+				exp := 1.0 / (1.0 + math.Pow(10.0, (float64(standings[j].NewELO)-float64(standings[i].NewELO))/400.0))
+				deltaSum += kFactor * (actual - exp) / float64(n-1)
+			}
+			delta := int(math.Round(deltaSum))
+			if g.Mode == ModeOnlinePvP && !isDraw && standings[i].Team == g.WinnerTeam && delta <= 0 {
+				delta = 1
+			}
+			newElo := standings[i].NewELO + delta
+			if newElo < MinELO {
+				delta = MinELO - standings[i].NewELO
+				newElo = MinELO
+			}
+			standings[i].EloDelta = delta
+			standings[i].NewELO = newElo
+		}
+		return standings
 	}
 
 	for i := range standings {

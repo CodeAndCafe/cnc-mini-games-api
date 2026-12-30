@@ -189,17 +189,39 @@ func DecideAndExecuteBotTurn(g *GameState, actorIdx int) error {
 		}
 	}
 
+	// 2b. Medium/Hard bots step out of imminent telegraphed hazard zones before firing!
+	if diff != BotEasy && len(g.HazardZones) > 0 && bot.Energy >= 30 {
+		for _, hz := range g.HazardZones {
+			if hz.TurnsLeft > 1 || hz.Kind == "laser_line" {
+				continue
+			}
+			if math.Hypot(float64(bot.X-hz.X), float64(bot.Y-hz.Y)) <= float64(hz.Radius+20) {
+				dodgeDir := -1
+				if bot.X >= hz.X && bot.X < WorldWidth-220 {
+					dodgeDir = 1
+				} else if bot.X < 220 {
+					dodgeDir = 1
+				}
+				_ = g.ApplyAction(bot.ID, ActionPayload{Type: ActionMove, Direction: dodgeDir, Steps: 24})
+				if !bot.Alive || g.Phase == PhaseGameOver {
+					return nil
+				}
+				break
+			}
+		}
+	}
+
 	// 3. Heal when low HP (Medium & Hard).
 	if (diff == BotMedium || diff == BotHard) && bot.Status.SealedTurns == 0 &&
 		bot.HP < int(float64(bot.MaxHP)*0.45) && bot.ItemCharges[ItemHeal] > 0 && bot.Energy >= 85 {
 		_ = g.ApplyAction(bot.ID, ActionPayload{Type: ActionUseItem, ItemID: ItemHeal})
 	}
 
-	// 4. Determine target aim coordinates (aim at Mathias weak-point if charging!).
+	// 4. Determine target aim coordinates (aim at any charging Boss weak-point!).
 	targetBox := GetActorHitbox(target)
 	tx := targetBox.CenterX
 	ty := targetBox.CenterY
-	if wp := GetMathiasWeakPointRect(target); wp != nil && diff != BotEasy {
+	if wp := GetBossWeakPointRect(target); wp != nil && diff != BotEasy {
 		tx = float64(wp.X) + float64(wp.Width)*0.5
 		ty = float64(wp.Y) + float64(wp.Height)*0.5
 	}
@@ -348,7 +370,7 @@ func pickBotTarget(g *GameState, bot *ActorState, diff BotDifficulty) int {
 		if a.Status.StealthTurns > 0 {
 			score -= 600.0
 		}
-		if a.BossID == BossMathias && a.BossRageState == "charging" {
+		if a.Kind == ActorKindBoss && a.BossRageState == "charging" {
 			score += 2000.0
 		}
 		if diff != BotEasy && a.HP > 0 && float64(a.HP)/float64(maxInt(1, a.MaxHP)) <= 0.25 {

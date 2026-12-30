@@ -108,6 +108,8 @@ type GunnyMatchHistoryItem struct {
 	MatchID          string  `json:"matchId"`
 	RoomCode         string  `json:"roomCode"`
 	Mode             string  `json:"mode"`
+	PvEMode          *string `json:"pveMode,omitempty"`
+	PvPFormat        *string `json:"pvpFormat,omitempty"`
 	MapID            string  `json:"mapId"`
 	BossID           *string `json:"bossId"`
 	BotDifficulty    *string `json:"botDifficulty"`
@@ -156,6 +158,8 @@ type GunnyMatchRecordInput struct {
 	MatchID            uuid.UUID
 	RoomCode           string
 	Mode               string
+	PvEMode            string
+	PvPFormat          string
 	MapID              string
 	BossID             string
 	BotDifficulty      string

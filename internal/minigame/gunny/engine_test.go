@@ -503,7 +503,7 @@ func TestBossRaidAntQueenGuluKingAndMathiasMechanics(t *testing.T) {
 	if gWipe.Actors[mIdx].BossRageState != "charging" || GetMathiasWeakPointRect(&gWipe.Actors[mIdx]) == nil {
 		t.Fatal("expected Mathias turn 3 to enter charging state with exposed weak-point")
 	}
-	gWipe.Actors[0].HP = 800     // Calamity Blast (-850 HP) wipes player!
+	gWipe.Actors[0].HP = 1200    // Buffed Calamity Blast (-1350 HP) wipes player!
 	ExecuteBossTurn(gWipe, mIdx) // Turn 4: Wipe!
 	if gWipe.Actors[0].Alive || gWipe.Actors[0].KOReason != "wipe" {
 		t.Fatalf("expected uninterrupted Mathias Calamity Blast wipe: alive=%v hp=%d reason=%q",
@@ -513,20 +513,20 @@ func TestBossRaidAntQueenGuluKingAndMathiasMechanics(t *testing.T) {
 		t.Fatalf("expected Boss Team 2 victory after raid wipe, winnerTeam=%d", gWipe.WinnerTeam)
 	}
 
-	// Path B: Player interrupts Mathias Rage Charge by hitting weak-point / >=450 dmg!
+	// Path B: Player interrupts Mathias Rage Charge by crossing scaled >=750 stagger threshold!
 	gInt, mIdx2 := newMathias()
 	gInt.Actors[mIdx2].BossPhaseTurn = 3
 	ExecuteBossTurn(gInt, mIdx2) // Turn 3: Charging
 	ApplyHitDamage(gInt, &gInt.Actors[0], &gInt.Actors[mIdx2], 500, 500, true, false, false, false, true)
 	if gInt.Actors[mIdx2].BossRageState != "interrupted" {
-		t.Fatalf("expected Mathias rage state = interrupted after weak-point hit, got %q", gInt.Actors[mIdx2].BossRageState)
+		t.Fatalf("expected Mathias rage state = interrupted after strong weak-point hit, got %q", gInt.Actors[mIdx2].BossRageState)
 	}
 	hpBeforeStun := gInt.Actors[mIdx2].HP
 	pHpBefore := gInt.Actors[0].HP
-	ExecuteBossTurn(gInt, mIdx2) // Turn 4: Stunned (-350 recoil, 0 player dmg)!
-	if gInt.Actors[0].HP != pHpBefore || gInt.Actors[mIdx2].HP != hpBeforeStun-350 {
-		t.Fatalf("expected Mathias rage interrupt recoil (-350 boss, 0 player): bossHP=%d/%d playerHP=%d/%d",
-			gInt.Actors[mIdx2].HP, hpBeforeStun-350, gInt.Actors[0].HP, pHpBefore)
+	ExecuteBossTurn(gInt, mIdx2) // Turn 4: Stunned (-450 recoil, +1 Vulnerable turn, 0 player dmg)!
+	if gInt.Actors[0].HP != pHpBefore || gInt.Actors[mIdx2].HP != hpBeforeStun-450 || gInt.Actors[mIdx2].Status.VulnerableTurns != 1 {
+		t.Fatalf("expected Mathias rage interrupt recoil (-450 boss, vuln=1, 0 player): bossHP=%d/%d vuln=%d playerHP=%d/%d",
+			gInt.Actors[mIdx2].HP, hpBeforeStun-450, gInt.Actors[mIdx2].Status.VulnerableTurns, gInt.Actors[0].HP, pHpBefore)
 	}
 	// Finishing off Mathias triggers Team 1 Boss Raid Clear!
 	ApplyHitDamage(gInt, &gInt.Actors[0], &gInt.Actors[mIdx2], 99999, 99999, true, false, false, false, false)
@@ -602,6 +602,328 @@ func TestBotAIStress100MatchesZeroPanicsZeroDeadlocks(t *testing.T) {
 		validWinner := g.WinnerTeam == 1 || g.WinnerTeam == 2 || (g.WinnerTeam == 0 && (g.EndReason == "double_ko" || g.EndReason == "turn_limit_draw"))
 		if len(g.FinalStandings) == 0 || !validWinner {
 			t.Fatalf("stress match %d invalid final state: winner=%d reason=%s standings=%d", m, g.WinnerTeam, g.EndReason, len(g.FinalStandings))
+		}
+	}
+}
+
+func TestGunnyV2AllMapSpawnsSolid4PAndBossSpawns(t *testing.T) {
+	for _, mID := range OrderedMapIDs {
+		ms := GetMapSpec(mID)
+		terr := GenerateMapTerrain(mID)
+		if len(ms.Team1SpawnsX) != 4 || len(ms.Team2SpawnsX) != 4 || len(ms.FfaSpawnsX) != 4 {
+			t.Fatalf("map %s must define 4 Team1/Team2/FFA spawns, got %d/%d/%d",
+				mID, len(ms.Team1SpawnsX), len(ms.Team2SpawnsX), len(ms.FfaSpawnsX))
+		}
+		checkPt := func(label string, x, hintY int) {
+			y, ok := terr.FindSurfaceNear(x, hintY)
+			if !ok || y >= AbyssY-80 {
+				t.Errorf("map %s %s (%d,%d) failed solid surface check: ok=%v y=%d", mID, label, x, hintY, ok, y)
+			}
+		}
+		for i := 0; i < 4; i++ {
+			checkPt(fmt.Sprintf("team1[%d]", i), ms.Team1SpawnsX[i], ms.Team1SpawnsY[i])
+			checkPt(fmt.Sprintf("team2[%d]", i), ms.Team2SpawnsX[i], ms.Team2SpawnsY[i])
+			checkPt(fmt.Sprintf("ffa[%d]", i), ms.FfaSpawnsX[i], ms.FfaSpawnsY[i])
+		}
+		checkPt("boss", ms.BossSpawnX, ms.BossSpawnY)
+	}
+}
+
+func TestGunnyV2FourPlayerFFAScoringAndSquadHeal(t *testing.T) {
+	g, err := NewGame(NewGameConfig{
+		GameID: "ffa-4p", RoomCode: "FFA004", Mode: ModeOnlinePvP, PvPFormat: PvPFormatFFA,
+		MapID: MapIcePeak, Seed: 777,
+		Players: []PlayerConfig{
+			{ID: "p1", PlayerType: PlayerTypeUser, DisplayName: "P1", Team: 1, WeaponID: WeaponLuudan, AvatarID: AvatarKnight, CurrentELO: 1200},
+			{ID: "p2", PlayerType: PlayerTypeUser, DisplayName: "P2", Team: 2, WeaponID: WeaponSamset, AvatarID: AvatarMage, CurrentELO: 1220},
+			{ID: "p3", PlayerType: PlayerTypeUser, DisplayName: "P3", Team: 3, WeaponID: WeaponPhao, AvatarID: AvatarRanger, CurrentELO: 1180},
+			{ID: "p4", PlayerType: PlayerTypeUser, DisplayName: "P4", Team: 4, WeaponID: WeaponRonglua, AvatarID: AvatarCyber, CurrentELO: 1240},
+		},
+	})
+	if err != nil {
+		t.Fatalf("4P FFA NewGame failed: %v", err)
+	}
+	if g.PvPFormat != PvPFormatFFA || len(g.Actors) != 4 {
+		t.Fatalf("unexpected 4P FFA state: format=%s actors=%d", g.PvPFormat, len(g.Actors))
+	}
+	// Eliminate teams 1, 2, 4 -> Team 3 (p3) wins with positive ELO delta!
+	for _, idx := range []int{0, 1, 3} {
+		g.Actors[idx].HP = 0
+		g.Actors[idx].Alive = false
+		g.Actors[idx].KOReason = "damage"
+	}
+	if !g.checkVictory() || g.WinnerTeam != 3 || g.WinnerID != "p3" {
+		t.Fatalf("expected 4P FFA team 3 victory, got phase=%s winnerTeam=%d winnerId=%s", g.Phase, g.WinnerTeam, g.WinnerID)
+	}
+	if len(g.FinalStandings) != 4 || g.FinalStandings[0].PlayerID != "p3" || g.FinalStandings[0].EloDelta <= 0 {
+		t.Fatalf("unexpected 4P FFA standings: %+v", g.FinalStandings)
+	}
+
+	// Squad Angel Heal heals self + ALL living teammates within 260px!
+	gCoop, err := NewGame(NewGameConfig{
+		GameID: "coop-heal", RoomCode: "COOP04", Mode: ModeBossRaid, MapID: MapVolcano, BossID: BossMathias, Seed: 15,
+		Players: []PlayerConfig{
+			{ID: "c1", PlayerType: PlayerTypeUser, DisplayName: "C1", Team: 1, WeaponID: WeaponLuudan, AvatarID: AvatarKnight},
+			{ID: "c2", PlayerType: PlayerTypeUser, DisplayName: "C2", Team: 1, WeaponID: WeaponSamset, AvatarID: AvatarMage},
+			{ID: "c3", PlayerType: PlayerTypeUser, DisplayName: "C3", Team: 1, WeaponID: WeaponPhao, AvatarID: AvatarRanger},
+			{ID: "c4", PlayerType: PlayerTypeUser, DisplayName: "C4", Team: 1, WeaponID: WeaponRonglua, AvatarID: AvatarCyber},
+		},
+	})
+	if err != nil {
+		t.Fatalf("4P Co-op NewGame failed: %v", err)
+	}
+	gCoop.ActiveActorID = "c1"
+	for i := 0; i < 3; i++ {
+		gCoop.Actors[i].X = 200 + i*100 // within 260px of c1
+		gCoop.Actors[i].Y = 500
+		gCoop.Actors[i].HP = 900
+	}
+	gCoop.Actors[3].X = 700 // far away (>260px)
+	gCoop.Actors[3].HP = 900
+	if err := gCoop.ApplyAction("c1", ActionPayload{Type: ActionUseItem, ItemID: ItemHeal}); err != nil {
+		t.Fatalf("squad heal failed: %v", err)
+	}
+	if gCoop.Actors[0].HP != 1180 || gCoop.Actors[1].HP != 1180 || gCoop.Actors[2].HP != 1180 || gCoop.Actors[3].HP != 900 {
+		t.Fatalf("expected 260px multi-ally heal (+280 to c1/c2/c3, 0 to far c4), got %d/%d/%d/%d",
+			gCoop.Actors[0].HP, gCoop.Actors[1].HP, gCoop.Actors[2].HP, gCoop.Actors[3].HP)
+	}
+}
+
+func TestGunnyV2DynamicScalingMathiasPhasesFrostEmpressAndSkyDragon(t *testing.T) {
+	// 1. Dynamic 1-4P scaling on Mathias
+	expectedHPs := []int{9600, 13920, 18240, 22560}
+	for n := 1; n <= 4; n++ {
+		pls := make([]PlayerConfig, n)
+		for i := 0; i < n; i++ {
+			pls[i] = PlayerConfig{ID: fmt.Sprintf("u%d", i), PlayerType: PlayerTypeUser, DisplayName: "U", Team: 1, WeaponID: WeaponLuudan, AvatarID: AvatarKnight}
+		}
+		gm, err := NewGame(NewGameConfig{
+			GameID: fmt.Sprintf("scale-%d", n), RoomCode: "SC0001", Mode: ModeBossRaid, MapID: MapVolcano, BossID: BossMathias, Seed: 42, Players: pls,
+		})
+		if err != nil {
+			t.Fatalf("NewGame %dP: %v", n, err)
+		}
+		b := gm.Actors[gm.findActorIndex("boss_mathias")]
+		if b.MaxHP != expectedHPs[n-1] {
+			t.Fatalf("%dP Mathias MaxHP = %d, want %d", n, b.MaxHP, expectedHPs[n-1])
+		}
+	}
+
+	// 2. Mathias Phase 2 shield, scaled rage (Frost +400 does NOT 1-hit cheese!), meteor telegraph, Phase 3 Enrage
+	gm, err := NewGame(NewGameConfig{
+		GameID: "mathias-v2", RoomCode: "MTH002", Mode: ModeBossRaid, MapID: MapVolcano, BossID: BossMathias, Seed: 55,
+		Players: []PlayerConfig{{ID: "h1", PlayerType: PlayerTypeUser, DisplayName: "Hero", Team: 1, WeaponID: WeaponPhao, AvatarID: AvatarCyber}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bIdx := gm.findActorIndex("boss_mathias")
+	// Drop below 65% HP -> Phase 2 awakens with 800 Magma Shield!
+	gm.Actors[bIdx].HP = 6000
+	ExecuteBossTurn(gm, bIdx)
+	if gm.Actors[bIdx].BossPhase != 2 || gm.Actors[bIdx].BossShieldHP != 800 {
+		t.Fatalf("expected Mathias Phase 2 + 800 Magma Shield, got phase=%d shield=%d",
+			gm.Actors[bIdx].BossPhase, gm.Actors[bIdx].BossShieldHP)
+	}
+	// Shield absorbs damage before HP!
+	hpBeforeShieldHit := gm.Actors[bIdx].HP
+	ApplyHitDamage(gm, &gm.Actors[0], &gm.Actors[bIdx], 500, 500, false, false, false, false, false)
+	if gm.Actors[bIdx].BossShieldHP != 300 || gm.Actors[bIdx].HP != hpBeforeShieldHit {
+		t.Fatalf("expected shield to absorb 500 dmg (300 left, HP unchanged): shield=%d hp=%d/%d",
+			gm.Actors[bIdx].BossShieldHP, gm.Actors[bIdx].HP, hpBeforeShieldHit)
+	}
+	// Scaled rage charge: single Frost adds +400 stagger (<750 threshold), MUST stay charging!
+	gm.Actors[bIdx].BossRageState = "charging"
+	gm.Actors[bIdx].BossRageDamageTaken = 0
+	ApplyHitDamage(gm, &gm.Actors[0], &gm.Actors[bIdx], 0, 0, false, true, false, false, false)
+	if gm.Actors[bIdx].BossRageState != "charging" || gm.Actors[bIdx].BossRageDamageTaken != 400 {
+		t.Fatalf("single Frost must NOT instant-cheese Mathias rage: state=%s taken=%d",
+			gm.Actors[bIdx].BossRageState, gm.Actors[bIdx].BossRageDamageTaken)
+	}
+	// Second Frost crosses 750 -> interrupted WITHOUT setting FrozenTurns so teammates keep dealing damage
+	// and Mathias immediately executes rage_interrupt recoil on his turn!
+	ApplyHitDamage(gm, &gm.Actors[0], &gm.Actors[bIdx], 0, 0, false, true, false, false, false)
+	if gm.Actors[bIdx].BossRageState != "interrupted" || gm.Actors[bIdx].Status.FrozenTurns != 0 {
+		t.Fatalf("two Frosts (800 >= 750) should interrupt Mathias rage with FrozenTurns=0, got state=%q frozen=%d",
+			gm.Actors[bIdx].BossRageState, gm.Actors[bIdx].Status.FrozenTurns)
+	}
+	// Follow-up shot deals full damage (NOT 0 thaw!) and flame_sweep emits TargetX!
+	followHR := ApplyHitDamage(gm, &gm.Actors[0], &gm.Actors[bIdx], 200, 200, false, false, false, false, false)
+	if followHR.Damage != 200 || followHR.Thawed {
+		t.Fatalf("teammate hit after Frost interrupt must deal full damage (not 0 thaw): %+v", followHR)
+	}
+	// Verify NormalizePvPFormat forces 3P PvP to FFA even if "teams" is explicitly requested.
+	if got := NormalizePvPFormat(PvPFormatTeams, ModeOnlinePvP, 3); got != PvPFormatFFA {
+		t.Fatalf("3P PvP with explicit teams must normalize to ffa, got %s", got)
+	}
+	// Phase 3 Enrage (<30% HP) -> Double Action + Meteor Telegraphs!
+	gm.Actors[bIdx].BossRageState = "idle"
+	gm.Actors[bIdx].HP = 2500
+	gm.Actors[bIdx].BossPhaseTurn = 0
+	ExecuteBossTurn(gm, bIdx)
+	if gm.Actors[bIdx].BossPhase != 3 || !gm.Actors[bIdx].BossEnraged || len(gm.HazardZones) == 0 || len(gm.LastShotReplay.Projectiles) != 3 {
+		t.Fatalf("expected Mathias Phase 3 enrage double-action (hazards + 3 projs): phase=%d enraged=%v hazards=%d projs=%d",
+			gm.Actors[bIdx].BossPhase, gm.Actors[bIdx].BossEnraged, len(gm.HazardZones), len(gm.LastShotReplay.Projectiles))
+	}
+
+	// 3. Stage 4 Frost Empress & Stage 5 Sky Dragon spawn, cycle, and expose weak points cleanly
+	for _, tc := range []struct {
+		bossID BossID
+		mapID  MapID
+		wantHP int
+	}{
+		{BossFrostEmpress, MapIcePeak, 10800},
+		{BossSkyDragon, MapBridge, 12500},
+	} {
+		gb, gErr := NewGame(NewGameConfig{
+			GameID: "stage-" + string(tc.bossID), RoomCode: "STG001", Mode: ModeBossRaid, MapID: tc.mapID, BossID: tc.bossID, Seed: 88,
+			Players: []PlayerConfig{{ID: "h1", PlayerType: PlayerTypeUser, DisplayName: "Hero", Team: 1, WeaponID: WeaponRonglua, AvatarID: AvatarMage}},
+		})
+		if gErr != nil {
+			t.Fatalf("NewGame %s: %v", tc.bossID, gErr)
+		}
+		idx := gb.findActorIndex("boss_" + string(tc.bossID))
+		if idx < 0 || gb.Actors[idx].MaxHP != tc.wantHP || gb.Actors[idx].BossMaxPhases != 3 {
+			t.Fatalf("%s unexpected init: idx=%d hp=%d phases=%d", tc.bossID, idx, gb.Actors[idx].MaxHP, gb.Actors[idx].BossMaxPhases)
+		}
+		for turn := 0; turn < 4; turn++ {
+			gb.Actors[0].HP = gb.Actors[0].MaxHP
+			gb.Actors[0].Alive = true
+			ExecuteBossTurn(gb, idx)
+		}
+		if gb.Actors[idx].BossRageState != "charging" || GetBossWeakPointRect(&gb.Actors[idx]) == nil {
+			t.Fatalf("%s expected charging weak-point by turn 4, got state=%q", tc.bossID, gb.Actors[idx].BossRageState)
+		}
+	}
+}
+
+func TestGunnyV2AllFivePvEModes(t *testing.T) {
+	solo := []PlayerConfig{{ID: "h1", PlayerType: PlayerTypeUser, DisplayName: "Hero", Team: 1, WeaponID: WeaponLuudan, AvatarID: AvatarKnight}}
+
+	// 1. Boss Rush (3 waves): killing Ant Queen advances to Wave 2 Gulu King + heals +40% + refills utility charges!
+	gRush, err := NewGame(NewGameConfig{
+		GameID: "rush-3", RoomCode: "RSH003", Mode: ModeBossRaid, PvEMode: PvEModeBossRush, BossRushCount: 3, Seed: 12, Players: solo,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gRush.BossWaveIndex != 1 || gRush.BossWaveTotal != 3 || gRush.BossID != BossAntQueen {
+		t.Fatalf("unexpected boss_rush init: wave=%d/%d boss=%s", gRush.BossWaveIndex, gRush.BossWaveTotal, gRush.BossID)
+	}
+	gRush.Actors[0].HP = 600
+	gRush.Actors[0].ItemCharges[ItemHeal] = 0
+	b1 := gRush.findActorIndex("boss_ant_queen")
+	gRush.Actors[b1].HP = 0
+	gRush.Actors[b1].Alive = false
+	if gRush.checkVictory() {
+		t.Fatal("boss_rush must NOT end after wave 1 of 3")
+	}
+	if gRush.BossWaveIndex != 2 || gRush.BossID != BossGuluKing || gRush.findActorIndex("boss_gulu_king") < 0 {
+		t.Fatalf("expected wave 2 gulu_king spawn, got wave=%d boss=%s", gRush.BossWaveIndex, gRush.BossID)
+	}
+	if gRush.Actors[0].HP <= 600 || gRush.Actors[0].ItemCharges[ItemHeal] != 1 {
+		t.Fatalf("expected inter-wave +40%% heal and +1 utility charge, got hp=%d healCharges=%d",
+			gRush.Actors[0].HP, gRush.Actors[0].ItemCharges[ItemHeal])
+	}
+
+	// 2. Nightmare Mode: 1.45x HP + earlier [75, 40] phase thresholds!
+	gNight, err := NewGame(NewGameConfig{
+		GameID: "night-1", RoomCode: "NGT001", Mode: ModeBossRaid, PvEMode: PvEModeNightmare, BossID: BossMathias, Seed: 21, Players: solo,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bn := gNight.Actors[gNight.findActorIndex("boss_mathias")]
+	if bn.MaxHP != 13920 || len(bn.BossPhaseThresholds) != 2 || bn.BossPhaseThresholds[0] != 75 || bn.BossPhaseThresholds[1] != 40 {
+		t.Fatalf("unexpected nightmare Mathias scaling: maxHP=%d thresholds=%v", bn.MaxHP, bn.BossPhaseThresholds)
+	}
+
+	// 3. Timed Raid: 20-turn squad cap triggers Berserk Wipe!
+	gTimed, err := NewGame(NewGameConfig{
+		GameID: "timed-1", RoomCode: "TMD001", Mode: ModeBossRaid, PvEMode: PvEModeTimedRaid, BossID: BossAntQueen, Seed: 31, Players: solo,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gTimed.RaidTurnLimit != DefaultTimedRaidTurnLimit {
+		t.Fatalf("expected raidTurnLimit=%d, got %d", DefaultTimedRaidTurnLimit, gTimed.RaidTurnLimit)
+	}
+	gTimed.RaidTurnsUsed = DefaultTimedRaidTurnLimit
+	if !gTimed.checkVictory() || gTimed.WinnerTeam != 2 || gTimed.EndReason != "timed_raid_expired" || gTimed.Actors[0].Alive {
+		t.Fatalf("expected timed_raid_expired wipe, got phase=%s winner=%d reason=%s alive=%v",
+			gTimed.Phase, gTimed.WinnerTeam, gTimed.EndReason, gTimed.Actors[0].Alive)
+	}
+
+	// 4. Chaos Mutator: 2 deterministic mutators initialized on turn 1!
+	gChaos, err := NewGame(NewGameConfig{
+		GameID: "chaos-1", RoomCode: "CHS001", Mode: ModeBossRaid, PvEMode: PvEModeChaosMutator, BossID: BossMathias, Seed: 41, Players: solo,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(gChaos.ActiveMutators) != 2 || gChaos.ActiveMutators[0] == gChaos.ActiveMutators[1] {
+		t.Fatalf("expected 2 distinct active chaos mutators on turn 1, got %v", gChaos.ActiveMutators)
+	}
+
+	// 5. Full AI simulation stress across 3P/4P FFA, 4P PvE Co-op, Frost Empress, Sky Dragon, Boss Rush, Nightmare, Timed Raid, Chaos Mutator!
+	v2Cases := []NewGameConfig{
+		{
+			GameID: "sim-ffa3", RoomCode: "FF0003", Mode: ModeSoloPvP, PvPFormat: PvPFormatFFA, MapID: MapBridge, BotDifficulty: BotHard, Seed: 101,
+			Players: []PlayerConfig{
+				{ID: "b1", PlayerType: PlayerTypeBot, DisplayName: "B1", Team: 1, IsBot: true, BotDifficulty: BotHard, WeaponID: WeaponLuudan, AvatarID: AvatarKnight},
+				{ID: "b2", PlayerType: PlayerTypeBot, DisplayName: "B2", Team: 2, IsBot: true, BotDifficulty: BotHard, WeaponID: WeaponSamset, AvatarID: AvatarMage},
+				{ID: "b3", PlayerType: PlayerTypeBot, DisplayName: "B3", Team: 3, IsBot: true, BotDifficulty: BotHard, WeaponID: WeaponPhao, AvatarID: AvatarRanger},
+			},
+		},
+		{
+			GameID: "sim-ffa4", RoomCode: "FF0004", Mode: ModeSoloPvP, PvPFormat: PvPFormatFFA, MapID: MapVolcano, BotDifficulty: BotMedium, Seed: 102,
+			Players: []PlayerConfig{
+				{ID: "b1", PlayerType: PlayerTypeBot, DisplayName: "B1", Team: 1, IsBot: true, BotDifficulty: BotMedium, WeaponID: WeaponLuudan, AvatarID: AvatarKnight},
+				{ID: "b2", PlayerType: PlayerTypeBot, DisplayName: "B2", Team: 2, IsBot: true, BotDifficulty: BotMedium, WeaponID: WeaponSamset, AvatarID: AvatarMage},
+				{ID: "b3", PlayerType: PlayerTypeBot, DisplayName: "B3", Team: 3, IsBot: true, BotDifficulty: BotMedium, WeaponID: WeaponPhao, AvatarID: AvatarRanger},
+				{ID: "b4", PlayerType: PlayerTypeBot, DisplayName: "B4", Team: 4, IsBot: true, BotDifficulty: BotMedium, WeaponID: WeaponRonglua, AvatarID: AvatarCyber},
+			},
+		},
+		{
+			GameID: "sim-pve4-frost", RoomCode: "FE0004", Mode: ModeBossRaid, PvEMode: PvEModeNightmare, BossID: BossFrostEmpress, MapID: MapIcePeak, BotDifficulty: BotHard, Seed: 103,
+			Players: []PlayerConfig{
+				{ID: "r1", PlayerType: PlayerTypeBot, DisplayName: "R1", Team: 1, IsBot: true, BotDifficulty: BotHard, WeaponID: WeaponPhao, AvatarID: AvatarKnight},
+				{ID: "r2", PlayerType: PlayerTypeBot, DisplayName: "R2", Team: 1, IsBot: true, BotDifficulty: BotHard, WeaponID: WeaponRonglua, AvatarID: AvatarMage},
+				{ID: "r3", PlayerType: PlayerTypeBot, DisplayName: "R3", Team: 1, IsBot: true, BotDifficulty: BotHard, WeaponID: WeaponSamset, AvatarID: AvatarRanger},
+				{ID: "r4", PlayerType: PlayerTypeBot, DisplayName: "R4", Team: 1, IsBot: true, BotDifficulty: BotHard, WeaponID: WeaponLugach, AvatarID: AvatarCyber},
+			},
+		},
+		{
+			GameID: "sim-pve4-dragon-chaos", RoomCode: "SD0004", Mode: ModeBossRaid, PvEMode: PvEModeChaosMutator, BossID: BossSkyDragon, MapID: MapBridge, BotDifficulty: BotHard, Seed: 104,
+			Players: []PlayerConfig{
+				{ID: "r1", PlayerType: PlayerTypeBot, DisplayName: "R1", Team: 1, IsBot: true, BotDifficulty: BotHard, WeaponID: WeaponPhao, AvatarID: AvatarKnight},
+				{ID: "r2", PlayerType: PlayerTypeBot, DisplayName: "R2", Team: 1, IsBot: true, BotDifficulty: BotHard, WeaponID: WeaponRonglua, AvatarID: AvatarMage},
+				{ID: "r3", PlayerType: PlayerTypeBot, DisplayName: "R3", Team: 1, IsBot: true, BotDifficulty: BotHard, WeaponID: WeaponSamset, AvatarID: AvatarRanger},
+				{ID: "r4", PlayerType: PlayerTypeBot, DisplayName: "R4", Team: 1, IsBot: true, BotDifficulty: BotHard, WeaponID: WeaponBoomerang, AvatarID: AvatarCyber},
+			},
+		},
+		{
+			GameID: "sim-boss-rush-3", RoomCode: "BR0003", Mode: ModeBossRaid, PvEMode: PvEModeBossRush, BossRushCount: 3, BotDifficulty: BotHard, Seed: 105,
+			Players: []PlayerConfig{
+				{ID: "r1", PlayerType: PlayerTypeBot, DisplayName: "R1", Team: 1, IsBot: true, BotDifficulty: BotHard, WeaponID: WeaponPhao, AvatarID: AvatarKnight},
+				{ID: "r2", PlayerType: PlayerTypeBot, DisplayName: "R2", Team: 1, IsBot: true, BotDifficulty: BotHard, WeaponID: WeaponRonglua, AvatarID: AvatarMage},
+				{ID: "r3", PlayerType: PlayerTypeBot, DisplayName: "R3", Team: 1, IsBot: true, BotDifficulty: BotHard, WeaponID: WeaponSamset, AvatarID: AvatarRanger},
+			},
+		},
+	}
+	for _, cfg := range v2Cases {
+		sim, sErr := NewGame(cfg)
+		if sErr != nil {
+			t.Fatalf("v2 sim %s NewGame: %v", cfg.GameID, sErr)
+		}
+		for steps := 0; sim.Phase != PhaseGameOver && steps < MaxMatchTurns+60; steps++ {
+			acted, stepErr := sim.StepAI()
+			if stepErr != nil || !acted {
+				t.Fatalf("v2 sim %s stalled at step %d: acted=%v err=%v", cfg.GameID, steps, acted, stepErr)
+			}
+		}
+		if sim.Phase != PhaseGameOver || len(sim.FinalStandings) != len(cfg.Players) {
+			t.Fatalf("v2 sim %s did not finish cleanly: phase=%s standings=%d", cfg.GameID, sim.Phase, len(sim.FinalStandings))
 		}
 	}
 }

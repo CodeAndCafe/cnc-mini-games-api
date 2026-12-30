@@ -61,6 +61,33 @@ const (
 	ModeBossRaid  GameMode = "boss_raid"
 )
 
+type PvPFormat string
+
+const (
+	PvPFormatTeams PvPFormat = "teams"
+	PvPFormatFFA   PvPFormat = "ffa"
+)
+
+type PvEMode string
+
+const (
+	PvEModeCampaign     PvEMode = "campaign"
+	PvEModeBossRush     PvEMode = "boss_rush"
+	PvEModeNightmare    PvEMode = "nightmare"
+	PvEModeTimedRaid    PvEMode = "timed_raid"
+	PvEModeChaosMutator PvEMode = "chaos_mutator"
+)
+
+const (
+	MutatorGaleForce        = "gale_force"
+	MutatorFragileEarth     = "fragile_earth"
+	MutatorGlassCannon      = "glass_cannon"
+	MutatorOverchargeDander = "overcharge_dander"
+	MutatorMeteorShower     = "meteor_shower"
+
+	DefaultTimedRaidTurnLimit = 20
+)
+
 type PlayerType string
 
 const (
@@ -120,9 +147,11 @@ const (
 type BossID string
 
 const (
-	BossAntQueen BossID = "ant_queen"
-	BossGuluKing BossID = "gulu_king"
-	BossMathias  BossID = "mathias"
+	BossAntQueen     BossID = "ant_queen"
+	BossGuluKing     BossID = "gulu_king"
+	BossMathias      BossID = "mathias"
+	BossFrostEmpress BossID = "frost_empress"
+	BossSkyDragon    BossID = "sky_dragon"
 )
 
 type ItemID string
@@ -172,7 +201,24 @@ const (
 	BallStyleFrost      BallStyle = "frost"
 	BallStyleAcid       BallStyle = "acid"
 	BallStyleBossCannon BallStyle = "boss_cannon"
+	BallStyleMeteor     BallStyle = "meteor"
+	BallStyleLaser      BallStyle = "laser"
+	BallStyleDragon     BallStyle = "dragon"
 )
+
+// HazardZone represents a telegraphed world-space boss or mutator danger zone.
+type HazardZone struct {
+	ID        string `json:"id"`
+	Kind      string `json:"kind"` // "meteor" | "lava_pillar" | "frost_nova" | "acid_pool" | "laser_line"
+	X         int    `json:"x"`
+	Y         int    `json:"y"`
+	Radius    int    `json:"radius"`
+	Width     int    `json:"width,omitempty"`
+	TurnsLeft int    `json:"turnsLeft"`
+	Damage    int    `json:"damage"`
+	OwnerID   string `json:"ownerId"`
+	Label     string `json:"label"`
+}
 
 // CraterRecord is a compact, deterministic terrain destruction event replayed identically on client and server.
 type CraterRecord struct {
@@ -194,14 +240,15 @@ type CrystalWall struct {
 
 // StatusEffects tracks turn-based status conditions on an actor.
 type StatusEffects struct {
-	FrozenTurns  int `json:"frozenTurns"`
-	BurnTurns    int `json:"burnTurns"`
-	BurnDamage   int `json:"burnDamage"`
-	StealthTurns int `json:"stealthTurns"`
-	NoHoleTurns  int `json:"noHoleTurns"`
-	SealedTurns  int `json:"sealedTurns"`
-	FatigueTurns int `json:"fatigueTurns"`
-	StunnedTurns int `json:"stunnedTurns"`
+	FrozenTurns     int `json:"frozenTurns"`
+	BurnTurns       int `json:"burnTurns"`
+	BurnDamage      int `json:"burnDamage"`
+	StealthTurns    int `json:"stealthTurns"`
+	NoHoleTurns     int `json:"noHoleTurns"`
+	SealedTurns     int `json:"sealedTurns"`
+	FatigueTurns    int `json:"fatigueTurns"`
+	StunnedTurns    int `json:"stunnedTurns"`
+	VulnerableTurns int `json:"vulnerableTurns,omitempty"`
 }
 
 // TurnModifiers holds the active actor's queued item/POW modifiers for the current shot.
@@ -273,8 +320,15 @@ type ActorState struct {
 
 	// Boss-specific tactical state
 	BossPhaseTurn       int    `json:"bossPhaseTurn,omitempty"`
+	BossPhase           int    `json:"bossPhase,omitempty"`
+	BossMaxPhases       int    `json:"bossMaxPhases,omitempty"`
+	BossPhaseThresholds []int  `json:"bossPhaseThresholds,omitempty"`
+	BossShieldHP        int    `json:"bossShieldHp,omitempty"`
+	BossShieldMaxHP     int    `json:"bossShieldMaxHp,omitempty"`
 	BossRageState       string `json:"bossRageState,omitempty"` // "" | "idle" | "charging" | "interrupted"
 	BossRageDamageTaken int    `json:"bossRageDamageTaken,omitempty"`
+	BossRageThreshold   int    `json:"bossRageThreshold,omitempty"`
+	BossEnraged         bool   `json:"bossEnraged,omitempty"`
 	BossSweepSide       int    `json:"bossSweepSide,omitempty"` // -1 left | 1 right
 
 	// Match telemetry for scoring & leaderboard
@@ -340,7 +394,14 @@ type BossEvent struct {
 	Label     string   `json:"label"`
 	X         *int     `json:"x,omitempty"`
 	Y         *int     `json:"y,omitempty"`
+	TargetX   *int     `json:"targetX,omitempty"`
+	TargetY   *int     `json:"targetY,omitempty"`
+	Radius    *int     `json:"radius,omitempty"`
+	Width     *int     `json:"width,omitempty"`
+	Phase     *int     `json:"phase,omitempty"`
 	Damage    *int     `json:"damage,omitempty"`
+	Intensity string   `json:"intensity,omitempty"` // "normal" | "heavy" | "ultimate"
+	SfxCue    string   `json:"sfxCue,omitempty"`
 	TargetIDs []string `json:"targetIds,omitempty"`
 }
 
@@ -415,6 +476,9 @@ type NewGameConfig struct {
 	GameID        string
 	RoomCode      string
 	Mode          GameMode
+	PvPFormat     PvPFormat
+	PvEMode       PvEMode
+	BossRushCount int
 	MapID         MapID
 	BossID        BossID
 	BotDifficulty BotDifficulty
@@ -469,33 +533,59 @@ func (r *DeterministicRNG) Float64() float64 {
 
 // GameState holds the complete authoritative state of one Gunny II match.
 type GameState struct {
-	ID             string            `json:"gameId"`
-	RoomCode       string            `json:"roomCode"`
-	Mode           GameMode          `json:"mode"`
-	MapID          MapID             `json:"mapId"`
-	BossID         BossID            `json:"bossId,omitempty"`
-	BotDifficulty  BotDifficulty     `json:"botDifficulty"`
-	TerrainSeed    int64             `json:"terrainSeed"`
-	Phase          GamePhase         `json:"phase"`
-	TurnNumber     int               `json:"turnNumber"`
-	WindTenths     int               `json:"windTenths"`
-	NextWindTenths int               `json:"nextWindTenths"`
-	ActiveActorID  string            `json:"activeActorId"`
-	TurnMods       TurnModifiers     `json:"turnMods"`
-	Actors         []ActorState      `json:"actors"`
-	Craters        []CraterRecord    `json:"craters"`
-	CrystalWalls   []CrystalWall     `json:"crystalWalls"`
-	LastShotReplay *ShotReplay       `json:"lastShotReplay"`
-	ReplaySeq      int64             `json:"-"`
-	Events         []GameEvent       `json:"events"`
-	EventSeq       int64             `json:"-"`
-	WinnerTeam     int               `json:"winnerTeam"`
-	WinnerID       string            `json:"winnerId,omitempty"`
-	EndReason      string            `json:"endReason,omitempty"`
-	BossBanner     string            `json:"bossBanner,omitempty"`
-	FinalStandings []PlayerStanding  `json:"standings"`
-	Terrain        *TerrainMask      `json:"-"`
-	RNG            *DeterministicRNG `json:"-"`
-	ElimCounter    int               `json:"-"`
-	MinionSeq      int               `json:"-"`
+	ID               string            `json:"gameId"`
+	RoomCode         string            `json:"roomCode"`
+	Mode             GameMode          `json:"mode"`
+	PvPFormat        PvPFormat         `json:"pvpFormat,omitempty"`
+	PvEMode          PvEMode           `json:"pveMode,omitempty"`
+	BossRushCount    int               `json:"bossRushCount,omitempty"`
+	MapID            MapID             `json:"mapId"`
+	BossID           BossID            `json:"bossId,omitempty"`
+	BotDifficulty    BotDifficulty     `json:"botDifficulty"`
+	TerrainSeed      int64             `json:"terrainSeed"`
+	Phase            GamePhase         `json:"phase"`
+	TurnNumber       int               `json:"turnNumber"`
+	WindTenths       int               `json:"windTenths"`
+	NextWindTenths   int               `json:"nextWindTenths"`
+	ActiveActorID    string            `json:"activeActorId"`
+	TurnMods         TurnModifiers     `json:"turnMods"`
+	Actors           []ActorState      `json:"actors"`
+	Craters          []CraterRecord    `json:"craters"`
+	CrystalWalls     []CrystalWall     `json:"crystalWalls"`
+	HazardZones      []HazardZone      `json:"hazardZones"`
+	ActiveMutators   []string          `json:"activeMutators,omitempty"`
+	BossWaveIndex    int               `json:"bossWaveIndex,omitempty"`
+	BossWaveTotal    int               `json:"bossWaveTotal,omitempty"`
+	RaidTurnLimit    int               `json:"raidTurnLimit,omitempty"`
+	RaidTurnsUsed    int               `json:"raidTurnsUsed,omitempty"`
+	LastShotReplay   *ShotReplay       `json:"lastShotReplay"`
+	ReplaySeq        int64             `json:"-"`
+	Events           []GameEvent       `json:"events"`
+	EventSeq         int64             `json:"-"`
+	WinnerTeam       int               `json:"winnerTeam"`
+	WinnerID         string            `json:"winnerId,omitempty"`
+	EndReason        string            `json:"endReason,omitempty"`
+	BossBanner       string            `json:"bossBanner,omitempty"`
+	FinalStandings   []PlayerStanding  `json:"standings"`
+	Terrain          *TerrainMask      `json:"-"`
+	RNG              *DeterministicRNG `json:"-"`
+	ElimCounter      int               `json:"-"`
+	MinionSeq        int               `json:"-"`
+	HazardSeq        int               `json:"-"`
+	SquadSize        int               `json:"-"`
+	LastMutatorRound int               `json:"-"`
+	LastMeteorRound  int               `json:"-"`
+}
+
+// HasMutator reports whether a Chaos Mutator is currently active in the match.
+func (g *GameState) HasMutator(id string) bool {
+	if g == nil {
+		return false
+	}
+	for _, m := range g.ActiveMutators {
+		if m == id {
+			return true
+		}
+	}
+	return false
 }
