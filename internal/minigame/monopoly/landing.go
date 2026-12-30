@@ -616,6 +616,13 @@ func (g *GameState) Clone() *GameState {
 	for i := range g.Players {
 		cp.Players[i] = g.Players[i]
 		cp.Players[i].GOOJFCards = slices.Clone(g.Players[i].GOOJFCards)
+		if g.Players[i].RejectedTradeOffers != nil {
+			m := make(map[string]int, len(g.Players[i].RejectedTradeOffers))
+			for k, v := range g.Players[i].RejectedTradeOffers {
+				m[k] = v
+			}
+			cp.Players[i].RejectedTradeOffers = m
+		}
 	}
 	cp.Properties = make(map[int]*PropertyState, len(g.Properties))
 	for k, v := range g.Properties {

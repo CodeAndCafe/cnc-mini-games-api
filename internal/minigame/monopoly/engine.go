@@ -4,6 +4,9 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"strings"
+	"time"
+
+	"github.com/CodeAndCafe/cnc-mini-games-api/internal/models/base"
 )
 
 // NewGame initializes a complete server-authoritative Vietnamese Monopoly match,
@@ -243,11 +246,26 @@ func (g *GameState) checkForSoleWinner() bool {
 func (g *GameState) appendEvent(ev GameEvent) *GameEvent {
 	g.EventSeq++
 	ev.Seq = g.EventSeq
+	if ev.Timestamp == "" {
+		ev.Timestamp = base.FormatJSISO(time.Now().UTC())
+	}
 	g.Events = append(g.Events, ev)
 	if len(g.Events) > MaxEventLogLen {
 		g.Events = g.Events[len(g.Events)-MaxEventLogLen:]
 	}
 	return &g.Events[len(g.Events)-1]
+}
+
+// AppendSystemNotice appends a system/connection notice to the match feed.
+func (g *GameState) AppendSystemNotice(actorID, msg string) {
+	if g == nil || strings.TrimSpace(msg) == "" {
+		return
+	}
+	g.appendEvent(GameEvent{
+		Type:    "system_notice",
+		ActorID: actorID,
+		Message: msg,
+	})
 }
 
 func (g *GameState) afterLandingPhase() GamePhase {
@@ -537,6 +555,8 @@ func (g *GameState) RollDice(playerID string) (*GameEvent, error) {
 	g.PendingTaxChoice = nil
 	g.PendingBuyTileID = nil
 	g.PendingUtilityTileID = nil
+	g.PendingTrade = nil
+	g.HasRolledThisTurn = true
 	d1, d2 := g.rollDicePair()
 	g.LastDice = [2]int{d1, d2}
 	isDoubles := d1 == d2
@@ -811,6 +831,7 @@ func (g *GameState) advanceToNextPlayer() {
 	g.TurnNumber++
 	g.ConsecutiveDoubles = 0
 	g.HasExtraRoll = false
+	g.HasRolledThisTurn = false
 	if g.PendingCard != nil && g.PendingCard.Card.Effect == CardEffectGOOJF {
 		g.returnGOOJFToOriginDeck(GOOJFCard{CardID: g.PendingCard.Card.ID, Deck: g.PendingCard.Card.Deck})
 	}
@@ -822,6 +843,7 @@ func (g *GameState) advanceToNextPlayer() {
 	g.PendingTaxChoice = nil
 	g.PendingBuyTileID = nil
 	g.PendingUtilityTileID = nil
+	g.PendingTrade = nil
 	g.Phase = PhasePreRoll
 }
 

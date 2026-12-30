@@ -234,22 +234,12 @@ func writeProjectedSSELoop[S any](
 			return false
 		}
 
-		// When subscriber lagged, emit a single resync frame and refresh lastVersion
-		// without emitting a redundant state_update immediately after resync.
+		// When subscriber lagged, send the freshly projected state_update snapshot directly
+		// instead of discarding it and relying on a separate client REST resync round-trip.
 		if laggedSeen {
-			_, curVer, snapClosedReason := snapshotFn()
-			if snapClosedReason != "" {
-				emitRoomClosed(snapClosedReason)
-				return false
-			}
-			if err := writeMinigameSSEEvent(w, flush, realtime.SSEResyncEvent, realtime.SSEResyncData); err != nil {
-				return false
-			}
-			if curVer > lastVersion {
-				lastVersion = curVer
-			}
+			needEmit = true
 			if emitKind != "rematch" {
-				return true
+				emitKind = "state_update"
 			}
 		}
 
@@ -262,7 +252,7 @@ func writeProjectedSSELoop[S any](
 			emitRoomClosed(snapClosedReason)
 			return false
 		}
-		if emitKind != "emote" && emitKind != "rematch" && curVer <= lastVersion {
+		if !laggedSeen && emitKind != "emote" && emitKind != "rematch" && curVer <= lastVersion {
 			return true
 		}
 		if curVer > lastVersion {

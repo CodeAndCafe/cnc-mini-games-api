@@ -36,33 +36,36 @@ var vietnameseBotNames = []string{
 }
 
 type monopolyRoom struct {
-	mu             sync.Mutex
-	ID             uuid.UUID
-	Code           string
-	Name           string
-	HostPlayerID   string
-	Status         string // "waiting" | "playing" | "finished"
-	Mode           monopoly.GameMode
-	WireMode       string // "solo_ai" | "online_pvp" | "online_mixed"
-	Rules          monopoly.GameRulesConfig
-	MaxPlayers     int
-	IsPrivate      bool
-	RequestedBots  int
-	BotDifficulty  monopoly.BotDifficulty
-	Players        []RoomPlayerSummaryDTO
-	Game           *monopoly.GameState
-	RematchRoomID  *uuid.UUID
-	VerifiedResult *verifier.VerifiedMatchResult
-	Version        int64
-	MatchPersisted bool
-	presence       roomPresence
-	closed         bool
-	closedReason   string
-	CreatedAt      time.Time
-	StartedAt      time.Time
-	TurnStartedAt  time.Time
-	UpdatedAt      time.Time
-	FinishedAt     *time.Time
+	mu                    sync.Mutex
+	ID                    uuid.UUID
+	Code                  string
+	Name                  string
+	HostPlayerID          string
+	Status                string // "waiting" | "playing" | "finished"
+	Mode                  monopoly.GameMode
+	WireMode              string // "solo_ai" | "online_pvp" | "online_mixed"
+	Rules                 monopoly.GameRulesConfig
+	MaxPlayers            int
+	IsPrivate             bool
+	RequestedBots         int
+	BotDifficulty         monopoly.BotDifficulty
+	Players               []RoomPlayerSummaryDTO
+	Game                  *monopoly.GameState
+	RematchRoomID         *uuid.UUID
+	VerifiedResult        *verifier.VerifiedMatchResult
+	Version               int64
+	MatchPersisted        bool
+	presence              roomPresence
+	disconnectedBotOrigin map[string]monopoly.PlayerType
+	cachedGameDTOVersion  int64
+	cachedGameDTO         *MonopolyGameStateDTO
+	closed                bool
+	closedReason          string
+	CreatedAt             time.Time
+	StartedAt             time.Time
+	TurnStartedAt         time.Time
+	UpdatedAt             time.Time
+	FinishedAt            *time.Time
 }
 
 func (rm *monopolyRoom) snapshotLocked() RoomSnapshotDTO {
@@ -74,7 +77,23 @@ func (rm *monopolyRoom) snapshotLockedFor(callerID string) RoomSnapshotDTO {
 	copy(players, rm.Players)
 	var gs *MonopolyGameStateDTO
 	if rm.Game != nil {
-		gs = buildGameStateDTO(rm, rm.Game)
+		if rm.cachedGameDTO != nil && rm.cachedGameDTOVersion == rm.Version {
+			gs = rm.cachedGameDTO
+		} else {
+			gs = buildGameStateDTO(rm, rm.Game)
+			rm.cachedGameDTO = gs
+			rm.cachedGameDTOVersion = rm.Version
+		}
+	}
+	var myActorID *string
+	if callerID != "" {
+		for _, p := range rm.Players {
+			if p.ID == callerID && (p.PlayerType != monopoly.PlayerTypeBot || rm.isDisconnectedBotTakeoverLocked(callerID)) {
+				cp := callerID
+				myActorID = &cp
+				break
+			}
+		}
 	}
 	var rematchID *string
 	if rm.RematchRoomID != nil && *rm.RematchRoomID != uuid.Nil {
@@ -92,6 +111,7 @@ func (rm *monopolyRoom) snapshotLockedFor(callerID string) RoomSnapshotDTO {
 		Name:           rm.Name,
 		HostPlayerID:   rm.HostPlayerID,
 		IsHost:         callerID != "" && rm.HostPlayerID == callerID,
+		MyActorID:      myActorID,
 		Status:         rm.Status,
 		Mode:           rm.WireMode,
 		RuleMode:       rm.Rules.RuleMode(),
@@ -186,7 +206,7 @@ func (m *RoomManager) listPublicRooms(caller *CallerIdentity) []RoomSnapshotDTO 
 		} else if callerID != "" {
 			for _, p := range rm.Players {
 				if p.ID == callerID {
-					if p.PlayerType == monopoly.PlayerTypeBot || (rm.Status == "finished" && !p.Connected) {
+					if (p.PlayerType == monopoly.PlayerTypeBot && !rm.isDisconnectedBotTakeoverLocked(callerID)) || (rm.Status == "finished" && !p.Connected) {
 						break
 					}
 					include = true
@@ -351,6 +371,7 @@ func startGameLocked(ctx context.Context, st *state.AppState, rm *monopolyRoom) 
 	rm.UpdatedAt = now
 	rm.touchAllHumansLocked(now)
 	rm.Version++
+	rm.cachedGameDTO = nil
 	return nil
 }
 
@@ -370,6 +391,7 @@ func persistCompletedMatchIfNeeded(ctx context.Context, st *state.AppState, mgr 
 	if rm.FinishedAt == nil {
 		rm.FinishedAt = &now
 		rm.touchAllHumansLocked(now)
+		rm.cachedGameDTO = nil
 	}
 	rm.Status = "finished"
 	rm.UpdatedAt = now

@@ -334,10 +334,8 @@ func (g *GameState) applyMove(act ActionPayload) error {
 		})
 	}
 
-	// 3. Resolve capture on landing cell.
-	if h.Location == LocationTrack {
-		g.resolveLandingCapture(g.CurrentTurnSeat, mv.HorseIndex)
-	}
+	// 3. Resolve pass-through sweep & landing captures along every traversed outer-track cell.
+	g.resolvePathCaptures(g.CurrentTurnSeat, mv.HorseIndex, mv.Path)
 
 	// 4. Resolve Turbo special tiles (Boost +3 and Lucky Mystery).
 	if g.Mode == ModeTurboArcade && h.Location == LocationTrack {
@@ -366,12 +364,11 @@ func (g *GameState) applyMove(act ActionPayload) error {
 	return nil
 }
 
-func (g *GameState) resolveLandingCapture(seatIdx, horseIdx int) bool {
-	p := &g.Players[seatIdx]
-	h := &p.Horses[horseIdx]
-	if h.Location != LocationTrack || IsSafeStar(h.TrackPos) {
+func (g *GameState) resolveCaptureAtTrackCell(seatIdx, horseIdx, trackPos int) bool {
+	if trackPos < 0 || trackPos >= TrackLength || IsSafeStar(trackPos) {
 		return false
 	}
+	p := &g.Players[seatIdx]
 	capturedAny := false
 	for pi := range g.Players {
 		if pi == seatIdx {
@@ -380,7 +377,7 @@ func (g *GameState) resolveLandingCapture(seatIdx, horseIdx int) bool {
 		opp := &g.Players[pi]
 		for hi := range opp.Horses {
 			oh := &opp.Horses[hi]
-			if oh.Location == LocationTrack && oh.TrackPos == h.TrackPos && !oh.Shielded {
+			if oh.Location == LocationTrack && oh.TrackPos == trackPos && !oh.Shielded {
 				oh.Location = LocationStable
 				oh.TrackPos = -1
 				oh.Steps = -1
@@ -399,8 +396,20 @@ func (g *GameState) resolveLandingCapture(seatIdx, horseIdx int) bool {
 					TargetPlayer: opp.ID,
 					TargetSeat:   opp.SeatColor,
 					TargetHorse:  hi,
-					Path:         []StepCoord{{Location: LocationTrack, TrackPos: h.TrackPos}},
+					Path:         []StepCoord{{Location: LocationTrack, TrackPos: trackPos}},
 				})
+			}
+		}
+	}
+	return capturedAny
+}
+
+func (g *GameState) resolvePathCaptures(seatIdx, horseIdx int, path []StepCoord) bool {
+	capturedAny := false
+	for _, step := range path {
+		if step.Location == LocationTrack {
+			if g.resolveCaptureAtTrackCell(seatIdx, horseIdx, step.TrackPos) {
+				capturedAny = true
 			}
 		}
 	}
@@ -410,36 +419,40 @@ func (g *GameState) resolveLandingCapture(seatIdx, horseIdx int) bool {
 func (g *GameState) advanceHorseBonusSteps(seatIdx, horseIdx, maxExtra int) []StepCoord {
 	p := &g.Players[seatIdx]
 	h := &p.Horses[horseIdx]
-	var path []StepCoord
-	for s := 0; s < maxExtra; s++ {
-		nextSteps := h.Steps + 1
+	// Find the furthest valid landing step within 1..maxExtra (cannot stack on own horse
+	// or land on a shielded non-Safe-Star opponent, while sweeping cleanly past intermediate cells).
+	finalDist := 0
+	for d := 1; d <= maxExtra; d++ {
+		nextSteps := h.Steps + d
 		if nextSteps >= TrackLength {
 			break
 		}
-		nextCell := (p.StartCell + nextSteps) % TrackLength
-		if hasOwnHorseOnTrack(p, nextCell) {
-			break
+		cell := (p.StartCell + nextSteps) % TrackLength
+		if hasOwnHorseOnTrack(p, cell) {
+			continue
 		}
-		opps := opponentHorsesOnTrack(g, seatIdx, nextCell)
-		if !IsSafeStar(nextCell) {
+		if !IsSafeStar(cell) {
 			blocked := false
-			for _, o := range opps {
+			for _, o := range opponentHorsesOnTrack(g, seatIdx, cell) {
 				if o.shielded {
 					blocked = true
 					break
 				}
 			}
 			if blocked {
-				break
+				continue
 			}
 		}
-		h.Steps = nextSteps
-		h.TrackPos = nextCell
-		path = append(path, StepCoord{Location: LocationTrack, TrackPos: nextCell})
-		// Stop sliding immediately if capturing or hitting another horse on a safe star.
-		if len(opps) > 0 {
-			break
-		}
+		finalDist = d
+	}
+	if finalDist == 0 {
+		return nil
+	}
+	path := make([]StepCoord, 0, finalDist)
+	for s := 1; s <= finalDist; s++ {
+		h.Steps++
+		h.TrackPos = (p.StartCell + h.Steps) % TrackLength
+		path = append(path, StepCoord{Location: LocationTrack, TrackPos: h.TrackPos})
 	}
 	return path
 }
@@ -461,7 +474,7 @@ func (g *GameState) resolveTurboSpecialTile(seatIdx, horseIdx int) {
 			Detail:     "+3",
 		})
 		if len(extraPath) > 0 {
-			g.resolveLandingCapture(seatIdx, horseIdx)
+			g.resolvePathCaptures(seatIdx, horseIdx, extraPath)
 		}
 		return
 	}
@@ -488,7 +501,7 @@ func (g *GameState) resolveTurboSpecialTile(seatIdx, horseIdx int) {
 			Detail:     effect,
 		})
 		if len(extraPath) > 0 {
-			g.resolveLandingCapture(seatIdx, horseIdx)
+			g.resolvePathCaptures(seatIdx, horseIdx, extraPath)
 		}
 	}
 }

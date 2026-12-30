@@ -3,6 +3,9 @@ package monopoly
 import (
 	"fmt"
 	"slices"
+	"time"
+
+	"github.com/CodeAndCafe/cnc-mini-games-api/internal/models/base"
 )
 
 // startAuction launches a Mandatory Auction for tileID starting at 10K.
@@ -15,6 +18,7 @@ func (g *GameState) startAuction(tileID int, reason string, queueRest []int, nex
 		return
 	}
 	g.Auction = &AuctionState{
+		ID:                    fmt.Sprintf("auc_%d_%d_%d", g.TurnNumber, tileID, g.EventSeq+1),
 		TileID:                tileID,
 		Reason:                reason,
 		HighestBid:            0,
@@ -25,6 +29,7 @@ func (g *GameState) startAuction(tileID int, reason string, queueRest []int, nex
 		CurrentBidderID:       eligible[0],
 		QueueTileIDs:          queueRest,
 		NextPhaseAfterAuction: nextPhase,
+		StartedAt:             base.FormatJSISO(time.Now().UTC()),
 	}
 	g.Phase = PhaseAuction
 	tile := VietnamBoard[tileID]

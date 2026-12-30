@@ -1,6 +1,7 @@
 package minigamehandler
 
 import (
+	"fmt"
 	"net/http"
 	"time"
 
@@ -27,15 +28,21 @@ func (rm *monopolyRoom) startedAtLocked() time.Time    { return rm.StartedAt }
 func (rm *monopolyRoom) finishedAtLocked() *time.Time  { return rm.FinishedAt }
 func (rm *monopolyRoom) presenceLocked() *roomPresence { return &rm.presence }
 func (rm *monopolyRoom) hostIDLocked() string          { return rm.HostPlayerID }
-func (rm *monopolyRoom) bumpVersionLocked() int64      { rm.Version++; return rm.Version }
+func (rm *monopolyRoom) bumpVersionLocked() int64 {
+	rm.Version++
+	rm.cachedGameDTO = nil
+	return rm.Version
+}
 func (rm *monopolyRoom) closeLocked(reason string) {
 	rm.closed = true
 	rm.closedReason = reason
 	rm.presence.clear()
+	rm.cachedGameDTO = nil
 }
 func (rm *monopolyRoom) bumpVersionAndTouchLocked(t time.Time) int64 {
 	rm.Version++
 	rm.UpdatedAt = t
+	rm.cachedGameDTO = nil
 	return rm.Version
 }
 
@@ -88,12 +95,17 @@ func (rm *monopolyRoom) removeWaitingHumansLocked(stale map[string]bool) {
 }
 
 func (rm *monopolyRoom) convertPlayingHumansToBotsLocked(stale map[string]bool) {
+	if rm.disconnectedBotOrigin == nil {
+		rm.disconnectedBotOrigin = make(map[string]monopoly.PlayerType, len(stale))
+	}
 	for i := range rm.Players {
 		if rm.Players[i].PlayerType != monopoly.PlayerTypeBot && stale[rm.Players[i].ID] {
+			rm.disconnectedBotOrigin[rm.Players[i].ID] = rm.Players[i].PlayerType
 			rm.Players[i].Connected = false
 			rm.Players[i].IsHost = false
 			rm.Players[i].PlayerType = monopoly.PlayerTypeBot
 			rm.Players[i].BotDifficulty = monopoly.BotMedium
+			rm.Players[i].IsBotTakeover = true
 		}
 	}
 	if rm.Game != nil {
@@ -101,9 +113,65 @@ func (rm *monopolyRoom) convertPlayingHumansToBotsLocked(stale map[string]bool) 
 			if stale[rm.Game.Players[j].ID] {
 				rm.Game.Players[j].PlayerType = monopoly.PlayerTypeBot
 				rm.Game.Players[j].BotDifficulty = monopoly.BotMedium
+				rm.Game.Players[j].IsBotTakeover = true
 			}
 		}
 	}
+	rm.cachedGameDTO = nil
+}
+
+func (rm *monopolyRoom) isDisconnectedBotTakeoverLocked(playerID string) bool {
+	if playerID == "" || rm.disconnectedBotOrigin == nil {
+		return false
+	}
+	_, ok := rm.disconnectedBotOrigin[playerID]
+	return ok
+}
+
+func (rm *monopolyRoom) reclaimDisconnectedHumanLocked(playerID string, now time.Time) bool {
+	if playerID == "" || rm.closed || rm.Status != "playing" || rm.disconnectedBotOrigin == nil {
+		return false
+	}
+	origType, ok := rm.disconnectedBotOrigin[playerID]
+	if !ok {
+		return false
+	}
+	delete(rm.disconnectedBotOrigin, playerID)
+	displayName := ""
+	for i := range rm.Players {
+		if rm.Players[i].ID == playerID {
+			rm.Players[i].PlayerType = origType
+			rm.Players[i].BotDifficulty = ""
+			rm.Players[i].Connected = true
+			rm.Players[i].IsBotTakeover = false
+			displayName = rm.Players[i].DisplayName
+			break
+		}
+	}
+	if rm.Game != nil {
+		for j := range rm.Game.Players {
+			if rm.Game.Players[j].ID == playerID {
+				rm.Game.Players[j].PlayerType = origType
+				rm.Game.Players[j].BotDifficulty = ""
+				rm.Game.Players[j].IsBotTakeover = false
+				if displayName == "" {
+					displayName = rm.Game.Players[j].DisplayName
+				}
+				break
+			}
+		}
+		if displayName != "" {
+			rm.Game.AppendSystemNotice(playerID, fmt.Sprintf("%s đã kết nối lại và tiếp quản quyền điều khiển!", displayName))
+		}
+	}
+	if rm.HostPlayerID == "" {
+		rm.assignHostLocked(playerID)
+	}
+	rm.presence.initPlayer(playerID, now)
+	rm.Version++
+	rm.UpdatedAt = now
+	rm.cachedGameDTO = nil
+	return true
 }
 
 func (rm *monopolyRoom) pickReplacementHostLocked() string {
@@ -130,11 +198,39 @@ func (rm *monopolyRoom) assignHostLocked(hostID string) {
 }
 
 func (rm *monopolyRoom) touchSeatedPlayerLocked(playerID string, now time.Time) bool {
-	return touchManagedSeatedPlayerLocked(rm, playerID, now)
+	reclaimed := rm.reclaimDisconnectedHumanLocked(playerID, now)
+	touched := touchManagedSeatedPlayerLocked(rm, playerID, now)
+	if touched {
+		rm.cachedGameDTO = nil
+	}
+	return reclaimed || touched
 }
 func (rm *monopolyRoom) touchAllHumansLocked(now time.Time) { touchManagedAllHumansLocked(rm, now) }
 func (rm *monopolyRoom) onSSEConnect(st *state.AppState, id string) bool {
-	return onManagedSSEConnect(st, rm, id)
+	now := time.Now().UTC()
+	rm.mu.Lock()
+	if rm.closed {
+		rm.mu.Unlock()
+		return false
+	}
+	reclaimed := rm.reclaimDisconnectedHumanLocked(id, now)
+	changed := reclaimed
+	ver := rm.Version
+	if id != "" && rm.isSeatedHumanLocked(id) {
+		rm.presence.sseConnect(id, now)
+		if rm.Status != "finished" && !rm.isConnectedLocked(id) {
+			rm.setConnectedLocked(id, true)
+			ver = rm.bumpVersionAndTouchLocked(now)
+			rm.cachedGameDTO = nil
+			changed = true
+		}
+	}
+	roomID := rm.ID
+	rm.mu.Unlock()
+	if changed {
+		publishMinigameWakeup(st, roomID, ver, "state_update", "")
+	}
+	return true
 }
 func (rm *monopolyRoom) onSSEDisconnect(st *state.AppState, id string) {
 	onManagedSSEDisconnect(st, rm, id)

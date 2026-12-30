@@ -1,8 +1,11 @@
 package monopoly
 
 import (
+	"fmt"
 	"sort"
 )
+
+const botTradeProposalCooldownTurns = 8
 
 // groupStrategicPriority ranks street color groups by statistical Monopoly ROI.
 var groupStrategicPriority = map[ColorGroup]int{
@@ -257,14 +260,8 @@ func (g *GameState) botDecidePreRoll(bot *PlayerState) ActionPayload {
 		}
 	}
 
-	// Strategic trade proposal (at most once per turn, only for medium/hard bots).
-	if bot.BotDifficulty != BotEasy && bot.LastTradeAttemptTurn < g.TurnNumber && g.PendingTrade == nil {
-		bot.LastTradeAttemptTurn = g.TurnNumber
-		if act, ok := g.botProposeStrategicTrade(bot); ok {
-			return act
-		}
-	}
-
+	// Bots NEVER initiate unsolicited trade proposals automatically on turns;
+	// trades open strictly when a real human explicitly triggers Trade.
 	return ActionPayload{Type: ActionRollDice}
 }
 
@@ -616,7 +613,14 @@ func (g *GameState) botPickLiquidationStep(bot *PlayerState) ActionPayload {
 }
 
 func (g *GameState) botProposeStrategicTrade(bot *PlayerState) (ActionPayload, bool) {
-	// Look for a street color group where bot is missing exactly 1 tile owned by a single opponent.
+	if bot == nil || bot.IsBotTakeover || bot.BotDifficulty == BotEasy || g.PendingTrade != nil {
+		return ActionPayload{}, false
+	}
+	if bot.LastTradeAttemptTurn > 0 && g.TurnNumber-bot.LastTradeAttemptTurn < botTradeProposalCooldownTurns {
+		return ActionPayload{}, false
+	}
+	// Look for a street color group where bot is missing exactly 1 tile owned by a single bot opponent.
+	// Never send unsolicited proposals to human players or repeat a previously rejected (target, tile) offer.
 	for _, grp := range StreetColorGroups {
 		groupTiles := GetColorGroupTiles(grp)
 		if g.AnyGroupHasBuildings(grp) {
@@ -639,8 +643,13 @@ func (g *GameState) botProposeStrategicTrade(bot *PlayerState) (ActionPayload, b
 			continue
 		}
 		owner, _ := g.findPlayer(ownerID)
-		if owner == nil || owner.Bankrupt {
+		if owner == nil || owner.Bankrupt || owner.PlayerType != PlayerTypeBot {
 			continue
+		}
+		if bot.RejectedTradeOffers != nil {
+			if _, rejected := bot.RejectedTradeOffers[fmt.Sprintf("%s:%d", owner.ID, missingID)]; rejected {
+				continue
+			}
 		}
 		tile := VietnamBoard[missingID]
 		offerCash := int(float64(tile.Price) * 1.4)
@@ -651,6 +660,7 @@ func (g *GameState) botProposeStrategicTrade(bot *PlayerState) (ActionPayload, b
 		if bot.Cash-offerCash < g.botCashReserve(bot.BotDifficulty) {
 			continue
 		}
+		bot.LastTradeAttemptTurn = g.TurnNumber
 		return ActionPayload{
 			Type:           ActionProposeTrade,
 			ToPlayerID:     owner.ID,

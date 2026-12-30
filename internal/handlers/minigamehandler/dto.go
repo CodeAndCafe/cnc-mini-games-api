@@ -23,6 +23,7 @@ type RoomPlayerSummaryDTO struct {
 	IsHost        bool                   `json:"isHost"`
 	Ready         bool                   `json:"ready"`
 	Connected     bool                   `json:"connected"`
+	IsBotTakeover bool                   `json:"isBotTakeover,omitempty"`
 }
 
 // PlayerStateDTO matches web/mobile PlayerState wire contracts.
@@ -48,6 +49,7 @@ type PlayerStateDTO struct {
 	BankruptciesInflicted int                    `json:"bankruptciesInflicted"`
 	Connected             bool                   `json:"connected"`
 	Ready                 bool                   `json:"ready"`
+	IsBotTakeover         bool                   `json:"isBotTakeover,omitempty"`
 }
 
 // PropertyStateDTO matches web/mobile PropertyState (houses: 0..4, hotel: bool).
@@ -201,6 +203,7 @@ type RoomSnapshotDTO struct {
 	Name           string                        `json:"name"`
 	HostPlayerID   string                        `json:"hostPlayerId"`
 	IsHost         bool                          `json:"isHost"`
+	MyActorID      *string                       `json:"myActorId,omitempty"`
 	Status         string                        `json:"status"` // "waiting" | "playing" | "finished"
 	Mode           string                        `json:"mode"`   // "solo_ai" | "online_pvp" | "online_mixed"
 	RuleMode       monopoly.RuleMode             `json:"ruleMode"`
@@ -358,6 +361,7 @@ func buildGameStateDTO(room *monopolyRoom, g *monopoly.GameState) *MonopolyGameS
 			BankruptciesInflicted: p.BankruptciesInflicted,
 			Connected:             connected,
 			Ready:                 true,
+			IsBotTakeover:         p.IsBotTakeover || room.isDisconnectedBotTakeoverLocked(p.ID),
 		}
 	}
 
@@ -401,8 +405,16 @@ func buildGameStateDTO(room *monopolyRoom, g *monopoly.GameState) *MonopolyGameS
 		if queueRest == nil {
 			queueRest = []int{}
 		}
+		aucID := a.ID
+		if aucID == "" {
+			aucID = fmt.Sprintf("auc_%d_%d", g.TurnNumber, a.TileID)
+		}
+		aucStarted := a.StartedAt
+		if aucStarted == "" {
+			aucStarted = nowISO
+		}
 		activeAuction = &AuctionStateDTO{
-			ID:                        fmt.Sprintf("auc_%d_%d", a.TileID, g.EventSeq),
+			ID:                        aucID,
 			TileIndex:                 a.TileID,
 			Reason:                    a.Reason,
 			QueueRemainingTileIndices: queueRest,
@@ -412,7 +424,7 @@ func buildGameStateDTO(room *monopolyRoom, g *monopoly.GameState) *MonopolyGameS
 			ActiveBidderIDs:           activeIDs,
 			PassedPlayerIDs:           a.PassedPlayerIDs,
 			CurrentBidderID:           optStringPtr(a.CurrentBidderID),
-			StartedAt:                 nowISO,
+			StartedAt:                 aucStarted,
 		}
 	}
 
@@ -427,6 +439,10 @@ func buildGameStateDTO(room *monopolyRoom, g *monopoly.GameState) *MonopolyGameS
 		if reqTiles == nil {
 			reqTiles = []int{}
 		}
+		tradeCreated := t.CreatedAt
+		if tradeCreated == "" {
+			tradeCreated = nowISO
+		}
 		activeTrade = &TradeOfferDTO{
 			ID:           t.ID,
 			FromPlayerID: t.FromPlayerID,
@@ -438,7 +454,7 @@ func buildGameStateDTO(room *monopolyRoom, g *monopoly.GameState) *MonopolyGameS
 			OfferGOOJF:   t.OfferGOOJF,
 			RequestGOOJF: t.RequestGOOJF,
 			Status:       t.Status,
-			CreatedAt:    nowISO,
+			CreatedAt:    tradeCreated,
 		}
 	}
 
@@ -536,12 +552,21 @@ func buildGameStateDTO(room *monopolyRoom, g *monopoly.GameState) *MonopolyGameS
 		pendingTaxChoice = &cp
 	}
 
-	events := make([]GameEventDTO, len(g.Events))
-	for i, ev := range g.Events {
+	const maxWireMonopolyEvents = 50
+	rawEvents := g.Events
+	if len(rawEvents) > maxWireMonopolyEvents {
+		rawEvents = rawEvents[len(rawEvents)-maxWireMonopolyEvents:]
+	}
+	events := make([]GameEventDTO, len(rawEvents))
+	for i, ev := range rawEvents {
 		var amtPtr *int
 		if ev.Amount != 0 {
 			a := ev.Amount
 			amtPtr = &a
+		}
+		ts := ev.Timestamp
+		if ts == "" {
+			ts = nowISO
 		}
 		events[i] = GameEventDTO{
 			Seq:       ev.Seq,
@@ -554,7 +579,7 @@ func buildGameStateDTO(room *monopolyRoom, g *monopoly.GameState) *MonopolyGameS
 			Sentiment: ev.Sentiment,
 			MessageVi: ev.Message,
 			MessageEn: ev.Message,
-			Timestamp: nowISO,
+			Timestamp: ts,
 		}
 	}
 
@@ -587,6 +612,10 @@ func buildGameStateDTO(room *monopolyRoom, g *monopoly.GameState) *MonopolyGameS
 	}
 
 	wirePhase := mapWirePhase(g)
+	hasRolled := g.HasRolledThisTurn && g.Phase != monopoly.PhasePreRoll && g.Phase != monopoly.PhaseGameOver
+	if !hasRolled && g.Phase == monopoly.PhasePostRoll {
+		hasRolled = true
+	}
 	return &MonopolyGameStateDTO{
 		GameID:                   g.ID,
 		RoomCode:                 room.Code,
@@ -606,7 +635,7 @@ func buildGameStateDTO(room *monopolyRoom, g *monopoly.GameState) *MonopolyGameS
 		LastDice:                 lastDice,
 		LastDiceWasDoubles:       lastDoubles,
 		CanRollAgain:             g.HasExtraRoll,
-		HasRolledThisTurn:        wirePhase == "turn_end" || wirePhase == "buy_decision" || wirePhase == "card_reveal" || wirePhase == "utility_card_roll" || wirePhase == "jail_entry_confirm" || wirePhase == "tax_choice",
+		HasRolledThisTurn:        hasRolled,
 		PendingBuyTileIndex:      g.PendingBuyTileID,
 		ActiveAuction:            activeAuction,
 		ActiveTrade:              activeTrade,

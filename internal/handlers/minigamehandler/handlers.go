@@ -382,7 +382,9 @@ func joinRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 	for i := range rm.Players {
 		if rm.Players[i].ID == callerID {
 			reconnected := rm.touchSeatedPlayerLocked(callerID, now)
-			rm.Players[i].Connected = true
+			if rm.Players[i].PlayerType != monopoly.PlayerTypeBot {
+				rm.Players[i].Connected = true
+			}
 			snap := rm.snapshotLockedFor(callerID)
 			rm.mu.Unlock()
 			if reconnected {
@@ -499,11 +501,16 @@ func startRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 
 // POST /api/minigames/monopoly/rooms/{id}/action
 func submitAction(w http.ResponseWriter, r *http.Request, st *state.AppState) {
-	if st != nil && !redisclient.EnforceRateLimit(w, r, st.Redis, "mg:action", redisclient.ClientIP(r), 120, time.Minute) {
-		return
-	}
 	ident, ok := requireCallerIdentity(w, r, st)
 	if !ok {
+		return
+	}
+	callerID := ident.PlayerID.String()
+	rlKey := callerID
+	if rlKey == "" {
+		rlKey = redisclient.ClientIP(r)
+	}
+	if st != nil && !redisclient.EnforceRateLimit(w, r, st.Redis, "mg:action", rlKey, 240, time.Minute) {
 		return
 	}
 	body, appErr := apperr.DecodeAppJSON[wireActionRequest](r)
@@ -519,7 +526,6 @@ func submitAction(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 		return
 	}
 
-	callerID := ident.PlayerID.String()
 	rm.mu.Lock()
 	if rm.closed {
 		rm.mu.Unlock()
@@ -533,7 +539,7 @@ func submitAction(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 	}
 	isSeat := false
 	for _, p := range rm.Game.Players {
-		if p.ID == callerID {
+		if p.ID == callerID && (p.PlayerType != monopoly.PlayerTypeBot || rm.isDisconnectedBotTakeoverLocked(callerID)) {
 			isSeat = true
 			break
 		}
@@ -551,7 +557,14 @@ func submitAction(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 		prevTurn := rm.Game.TurnNumber
 		prevIdx := rm.Game.CurrentPlayerIdx
 		if _, err := rm.Game.ApplyAction(callerID, payload); err != nil {
+			var reclaimSnap RoomSnapshotDTO
+			if reconnected {
+				reclaimSnap = rm.snapshotLockedFor(callerID)
+			}
 			rm.mu.Unlock()
+			if reconnected {
+				publishRoomUpdate(st, reclaimSnap)
+			}
 			mapEngineError(err).WriteResponse(w)
 			return
 		}
@@ -560,6 +573,7 @@ func submitAction(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 		}
 		rm.Version++
 		rm.UpdatedAt = now
+		rm.cachedGameDTO = nil
 		persistCompletedMatchIfNeeded(r.Context(), st, mgr, rm)
 	}
 	snap := rm.snapshotLockedFor(callerID)
@@ -574,11 +588,16 @@ func submitAction(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 
 // POST /api/minigames/monopoly/rooms/{id}/step-ai
 func stepAI(w http.ResponseWriter, r *http.Request, st *state.AppState) {
-	if st != nil && !redisclient.EnforceRateLimit(w, r, st.Redis, "mg:step-ai", redisclient.ClientIP(r), 180, time.Minute) {
-		return
-	}
 	ident, ok := requireCallerIdentity(w, r, st)
 	if !ok {
+		return
+	}
+	callerID := ident.PlayerID.String()
+	rlKey := callerID
+	if rlKey == "" {
+		rlKey = redisclient.ClientIP(r)
+	}
+	if st != nil && !redisclient.EnforceRateLimit(w, r, st.Redis, "mg:step-ai", rlKey, 420, time.Minute) {
 		return
 	}
 	mgr := managerForState(st)
@@ -588,7 +607,6 @@ func stepAI(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 		return
 	}
 
-	callerID := ident.PlayerID.String()
 	rm.mu.Lock()
 	if rm.closed {
 		rm.mu.Unlock()
@@ -615,6 +633,17 @@ func stepAI(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 
 	now := time.Now().UTC()
 	reconnected := rm.touchSeatedPlayerLocked(callerID, now)
+	if _, needsAI := rm.Game.NextAIActor(); !needsAI {
+		snap := rm.snapshotLockedFor(callerID)
+		rm.mu.Unlock()
+		if reconnected {
+			publishRoomUpdate(st, snap)
+		}
+		apperr.SetCacheControl(w, apperr.CacheControlPrivateNoStore)
+		apperr.WriteExpressJSON(w, http.StatusOK, stepAIResponse{Room: snap, Acted: false})
+		return
+	}
+
 	prevTurn := rm.Game.TurnNumber
 	prevIdx := rm.Game.CurrentPlayerIdx
 	_, acted, err := rm.Game.StepAI()
@@ -629,6 +658,7 @@ func stepAI(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 		}
 		rm.Version++
 		rm.UpdatedAt = now
+		rm.cachedGameDTO = nil
 		persistCompletedMatchIfNeeded(r.Context(), st, mgr, rm)
 	}
 	snap := rm.snapshotLockedFor(callerID)
@@ -736,18 +766,20 @@ func leaveRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 		return
 	}
 
-	if rm.Players[seatIdx].PlayerType == monopoly.PlayerTypeBot {
+	if rm.Players[seatIdx].PlayerType == monopoly.PlayerTypeBot && !rm.isDisconnectedBotTakeoverLocked(callerID) {
 		snap := rm.snapshotLockedFor(callerID)
 		rm.mu.Unlock()
 		apperr.WriteExpressJSON(w, http.StatusOK, leaveRoomResponse{OK: true, Room: &snap})
 		return
 	}
 
-	// Active match: convert leaving human into AI bot takeover so online match continues.
+	// Active match: permanent voluntary leave -> convert to AI bot takeover (cannot be reclaimed).
+	delete(rm.disconnectedBotOrigin, callerID)
 	rm.Players[seatIdx].Connected = false
 	rm.Players[seatIdx].IsHost = false
 	rm.Players[seatIdx].PlayerType = monopoly.PlayerTypeBot
 	rm.Players[seatIdx].BotDifficulty = monopoly.BotMedium
+	rm.Players[seatIdx].IsBotTakeover = false
 	rm.presence.remove(callerID)
 	remainingHumans := 0
 	for i := range rm.Players {
@@ -760,9 +792,11 @@ func leaveRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 			if rm.Game.Players[i].ID == callerID {
 				rm.Game.Players[i].PlayerType = monopoly.PlayerTypeBot
 				rm.Game.Players[i].BotDifficulty = monopoly.BotMedium
+				rm.Game.Players[i].IsBotTakeover = false
 			}
 		}
 	}
+	rm.cachedGameDTO = nil
 	if remainingHumans == 0 {
 		rm.closed = true
 		rm.closedReason = "empty"

@@ -38,18 +38,6 @@ func hasOwnHorseInHome(p *PlayerState, rank int) bool {
 	return false
 }
 
-func anyHorseOnTrack(g *GameState, trackPos int) bool {
-	for pi := range g.Players {
-		for hi := range g.Players[pi].Horses {
-			h := g.Players[pi].Horses[hi]
-			if h.Location == LocationTrack && h.TrackPos == trackPos {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 type occupantInfo struct {
 	playerIdx int
 	horseIdx  int
@@ -136,30 +124,44 @@ func ComputeLegalMoves(g *GameState) []LegalMove {
 				}
 			}
 			if !blockedByShield {
-				willCap := len(opps) > 0 && !IsSafeStar(startCell)
+				var capTargets []CaptureTarget
+				if !IsSafeStar(startCell) {
+					for _, o := range opps {
+						if !o.shielded {
+							capTargets = append(capTargets, CaptureTarget{
+								TrackPos:   startCell,
+								SeatColor:  g.Players[o.playerIdx].SeatColor,
+								HorseIndex: o.horseIdx,
+							})
+						}
+					}
+				}
+				willCap := len(capTargets) > 0
 				var capSeat SeatColor
 				capHorse := 0
 				if willCap {
-					capSeat = g.Players[opps[0].playerIdx].SeatColor
-					capHorse = opps[0].horseIdx
+					capSeat = capTargets[0].SeatColor
+					capHorse = capTargets[0].HorseIndex
 				}
 				for hi := range p.Horses {
 					if p.Horses[hi].Location != LocationStable {
 						continue
 					}
+					targetsCopy := append([]CaptureTarget(nil), capTargets...)
 					moves = append(moves, LegalMove{
-						ID:           fmt.Sprintf("deploy-h%d", hi),
-						ActionType:   MoveDeploy,
-						HorseIndex:   hi,
-						DieIndex:     -1,
-						DieValue:     deployVal,
-						Path:         []StepCoord{{Location: LocationTrack, TrackPos: startCell, HomeRank: 0}},
-						WillCapture:  willCap,
-						CaptureSeat:  capSeat,
-						CaptureHorse: capHorse,
-						WillBoost:    g.Mode == ModeTurboArcade && IsBoostTile(startCell),
-						WillLucky:    g.Mode == ModeTurboArcade && IsLuckyTile(startCell),
-						TargetTrack:  startCell,
+						ID:             fmt.Sprintf("deploy-h%d", hi),
+						ActionType:     MoveDeploy,
+						HorseIndex:     hi,
+						DieIndex:       -1,
+						DieValue:       deployVal,
+						Path:           []StepCoord{{Location: LocationTrack, TrackPos: startCell, HomeRank: 0}},
+						WillCapture:    willCap,
+						CaptureSeat:    capSeat,
+						CaptureHorse:   capHorse,
+						CaptureTargets: targetsCopy,
+						WillBoost:      g.Mode == ModeTurboArcade && IsBoostTile(startCell),
+						WillLucky:      g.Mode == ModeTurboArcade && IsLuckyTile(startCell),
+						TargetTrack:    startCell,
 					})
 				}
 			}
@@ -215,9 +217,7 @@ func buildStepMove(
 	}
 
 	path := make([]StepCoord, 0, dist)
-	willCap := false
-	var capSeat SeatColor
-	capHorse := 0
+	var captureTargets []CaptureTarget
 	targetTrack := -1
 	targetHome := 0
 
@@ -226,26 +226,41 @@ func buildStepMove(
 		isFinal := s == dist
 		if nextSteps < TrackLength {
 			cell := (p.StartCell + nextSteps) % TrackLength
+			opps := opponentHorsesOnTrack(g, seatIdx, cell)
 			if !isFinal {
-				// Strict blocking on outer track: cannot jump over ANY horse.
-				if anyHorseOnTrack(g, cell) {
-					return LegalMove{}, false
+				// Pass-Through Sweep Kick on outer track:
+				// - Passing over own horses is allowed (never kicked, never stacked on final).
+				// - Safe Star or shielded opponents are passed safely without kicking.
+				// - Every unshielded opponent on a non-Safe-Star cell is swept & kicked back to stable!
+				if !IsSafeStar(cell) {
+					for _, o := range opps {
+						if !o.shielded {
+							captureTargets = append(captureTargets, CaptureTarget{
+								TrackPos:   cell,
+								SeatColor:  g.Players[o.playerIdx].SeatColor,
+								HorseIndex: o.horseIdx,
+							})
+						}
+					}
 				}
 			} else {
-				// Final track cell: cannot stack own horses; cannot capture shielded opponent.
+				// Final track cell: cannot stack own horses; cannot land on shielded non-Safe-Star opponent.
 				if hasOwnHorseOnTrack(p, cell) {
 					return LegalMove{}, false
 				}
-				opps := opponentHorsesOnTrack(g, seatIdx, cell)
 				if len(opps) > 0 && !IsSafeStar(cell) {
 					for _, o := range opps {
 						if o.shielded {
 							return LegalMove{}, false
 						}
 					}
-					willCap = true
-					capSeat = g.Players[opps[0].playerIdx].SeatColor
-					capHorse = opps[0].horseIdx
+					for _, o := range opps {
+						captureTargets = append(captureTargets, CaptureTarget{
+							TrackPos:   cell,
+							SeatColor:  g.Players[o.playerIdx].SeatColor,
+							HorseIndex: o.horseIdx,
+						})
+					}
 				}
 				targetTrack = cell
 			}
@@ -266,6 +281,14 @@ func buildStepMove(
 		}
 	}
 
+	willCap := len(captureTargets) > 0
+	var capSeat SeatColor
+	capHorse := 0
+	if willCap {
+		capSeat = captureTargets[0].SeatColor
+		capHorse = captureTargets[0].HorseIndex
+	}
+
 	willCrown := targetHome > 0 && targetHome == nextCrownRank(p)
 	moveID := fmt.Sprintf("%s-h%d-d%d", actType, horseIdx, dieIdx)
 	if actType == MoveCombined {
@@ -282,6 +305,7 @@ func buildStepMove(
 		WillCapture:    willCap,
 		CaptureSeat:    capSeat,
 		CaptureHorse:   capHorse,
+		CaptureTargets: captureTargets,
 		WillCrown:      willCrown,
 		WillBoost:      g.Mode == ModeTurboArcade && targetTrack >= 0 && IsBoostTile(targetTrack),
 		WillLucky:      g.Mode == ModeTurboArcade && targetTrack >= 0 && IsLuckyTile(targetTrack),

@@ -340,26 +340,28 @@ type PlayerConfig struct {
 
 // PlayerState holds the mutable state of one participant in a match.
 type PlayerState struct {
-	ID                    string        `json:"id"`
-	SeatIndex             int           `json:"seatIndex"`
-	PlayerType            PlayerType    `json:"playerType"`
-	DisplayName           string        `json:"displayName"`
-	Username              string        `json:"username,omitempty"`
-	AvatarURL             string        `json:"avatarUrl,omitempty"`
-	AvatarSeed            string        `json:"avatarSeed,omitempty"`
-	TokenID               TokenID       `json:"tokenId"`
-	BotDifficulty         BotDifficulty `json:"botDifficulty,omitempty"`
-	Cash                  int           `json:"cash"`
-	Position              int           `json:"position"`
-	InJail                bool          `json:"inJail"`
-	JailTurns             int           `json:"jailTurns"`
-	GOOJFCards            []GOOJFCard   `json:"goojfCards"`
-	Bankrupt              bool          `json:"bankrupt"`
-	EliminationOrder      int           `json:"eliminationOrder,omitempty"`
-	BankruptciesInflicted int           `json:"bankruptciesInflicted"`
-	CurrentELO            int           `json:"currentElo,omitempty"`
-	LastTradeAttemptTurn  int           `json:"-"`
-	BuildActionsThisTurn  int           `json:"-"`
+	ID                    string         `json:"id"`
+	SeatIndex             int            `json:"seatIndex"`
+	PlayerType            PlayerType     `json:"playerType"`
+	DisplayName           string         `json:"displayName"`
+	Username              string         `json:"username,omitempty"`
+	AvatarURL             string         `json:"avatarUrl,omitempty"`
+	AvatarSeed            string         `json:"avatarSeed,omitempty"`
+	TokenID               TokenID        `json:"tokenId"`
+	BotDifficulty         BotDifficulty  `json:"botDifficulty,omitempty"`
+	Cash                  int            `json:"cash"`
+	Position              int            `json:"position"`
+	InJail                bool           `json:"inJail"`
+	JailTurns             int            `json:"jailTurns"`
+	GOOJFCards            []GOOJFCard    `json:"goojfCards"`
+	Bankrupt              bool           `json:"bankrupt"`
+	EliminationOrder      int            `json:"eliminationOrder,omitempty"`
+	BankruptciesInflicted int            `json:"bankruptciesInflicted"`
+	CurrentELO            int            `json:"currentElo,omitempty"`
+	IsBotTakeover         bool           `json:"isBotTakeover,omitempty"`
+	LastTradeAttemptTurn  int            `json:"-"`
+	RejectedTradeOffers   map[string]int `json:"-"`
+	BuildActionsThisTurn  int            `json:"-"`
 }
 
 // PropertyState tracks ownership, mortgage status, and development level (0..4 houses, 5=hotel).
@@ -372,6 +374,7 @@ type PropertyState struct {
 
 // AuctionState tracks an active Mandatory Auction or Bank Bankruptcy sequential auction.
 type AuctionState struct {
+	ID                    string    `json:"id,omitempty"`
 	TileID                int       `json:"tileId"`
 	Reason                string    `json:"reason"` // "declined_purchase" | "bank_bankruptcy"
 	HighestBid            int       `json:"highestBid"`
@@ -382,6 +385,7 @@ type AuctionState struct {
 	CurrentBidderID       string    `json:"currentBidderId"`
 	QueueTileIDs          []int     `json:"queueTileIds,omitempty"`
 	NextPhaseAfterAuction GamePhase `json:"nextPhaseAfterAuction"`
+	StartedAt             string    `json:"startedAt,omitempty"`
 }
 
 // TradeOffer represents an atomic player-to-player trade proposal.
@@ -396,6 +400,7 @@ type TradeOffer struct {
 	OfferGOOJF     int    `json:"offerGoojf"`
 	RequestGOOJF   int    `json:"requestGoojf"`
 	Status         string `json:"status"` // "pending"
+	CreatedAt      string `json:"createdAt,omitempty"`
 }
 
 // CreditorObligation represents one recipient in a multi-creditor debt (e.g. CH15 Chairman).
@@ -449,6 +454,7 @@ type GameEvent struct {
 	CardDeck  string        `json:"cardDeck,omitempty"`
 	CardTitle string        `json:"cardTitle,omitempty"`
 	Sentiment CardSentiment `json:"sentiment,omitempty"`
+	Timestamp string        `json:"timestamp,omitempty"`
 }
 
 // PlayerStanding is the authoritative end-of-match summary used for leaderboard persistence.
@@ -507,6 +513,7 @@ type GameState struct {
 	CurrentPlayerIdx           int                       `json:"currentPlayerIdx"`
 	ConsecutiveDoubles         int                       `json:"consecutiveDoubles"`
 	HasExtraRoll               bool                      `json:"hasExtraRoll"`
+	HasRolledThisTurn          bool                      `json:"hasRolledThisTurn"`
 	LastDice                   [2]int                    `json:"lastDice"`
 	LastUtilityDice            [2]int                    `json:"lastUtilityDice,omitempty"`
 	LastCard                   *MonopolyCardSpec         `json:"lastCard,omitempty"`

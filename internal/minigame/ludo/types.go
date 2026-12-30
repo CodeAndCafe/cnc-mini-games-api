@@ -77,33 +77,41 @@ type SeatColor string
 
 const (
 	ColorRed    SeatColor = "red"
+	ColorBlue   SeatColor = "blue"
 	ColorYellow SeatColor = "yellow"
 	ColorGreen  SeatColor = "green"
-	ColorBlue   SeatColor = "blue"
 )
 
+// StartCellForColor returns the canonical Vietnamese counter-clockwise spawn index on the 56-cell track:
+// Red (Top-Right) = 0 -> Blue (Top-Left) = 14 -> Yellow (Bottom-Left) = 28 -> Green (Bottom-Right) = 42.
 func StartCellForColor(c SeatColor) int {
 	switch c {
-	case ColorYellow:
-		return 14
-	case ColorGreen:
-		return 28
 	case ColorBlue:
+		return 14
+	case ColorYellow:
+		return 28
+	case ColorGreen:
 		return 42
 	default:
 		return 0
 	}
 }
 
-// SeatColorsForCount returns canonical opposite/clockwise colors for 2, 3, or 4 players.
+// HomeEntryCellForColor returns the gate cell directly before each color's 1..6 home ladder
+// (Steps == 55 on the 56-cell counter-clockwise circuit).
+func HomeEntryCellForColor(c SeatColor) int {
+	return (StartCellForColor(c) + TrackLength - 1) % TrackLength
+}
+
+// SeatColorsForCount returns canonical counter-clockwise / opposite Vietnamese colors for 2, 3, or 4 players.
 func SeatColorsForCount(n int) []SeatColor {
 	switch n {
 	case 2:
-		return []SeatColor{ColorRed, ColorGreen}
+		return []SeatColor{ColorRed, ColorYellow}
 	case 3:
-		return []SeatColor{ColorRed, ColorYellow, ColorGreen}
+		return []SeatColor{ColorRed, ColorBlue, ColorYellow}
 	default:
-		return []SeatColor{ColorRed, ColorYellow, ColorGreen, ColorBlue}
+		return []SeatColor{ColorRed, ColorBlue, ColorYellow, ColorGreen}
 	}
 }
 
@@ -177,21 +185,29 @@ type HorseState struct {
 	Shielded bool          `json:"shielded"`
 }
 
+// CaptureTarget identifies one opponent horse kicked back to stable along a move's path.
+type CaptureTarget struct {
+	TrackPos   int       `json:"trackPos"`
+	SeatColor  SeatColor `json:"seatColor"`
+	HorseIndex int       `json:"horseIndex"`
+}
+
 type LegalMove struct {
-	ID             string         `json:"id"`
-	ActionType     MoveActionType `json:"actionType"`
-	HorseIndex     int            `json:"horseIndex"`
-	DieIndex       int            `json:"dieIndex"`
-	DieValue       int            `json:"dieValue"`
-	Path           []StepCoord    `json:"path"`
-	WillCapture    bool           `json:"willCapture"`
-	CaptureSeat    SeatColor      `json:"captureSeat,omitempty"`
-	CaptureHorse   int            `json:"captureHorse,omitempty"`
-	WillCrown      bool           `json:"willCrown"`
-	WillBoost      bool           `json:"willBoost"`
-	WillLucky      bool           `json:"willLucky"`
-	TargetTrack    int            `json:"targetTrack"`
-	TargetHomeRank int            `json:"targetHomeRank"`
+	ID             string          `json:"id"`
+	ActionType     MoveActionType  `json:"actionType"`
+	HorseIndex     int             `json:"horseIndex"`
+	DieIndex       int             `json:"dieIndex"`
+	DieValue       int             `json:"dieValue"`
+	Path           []StepCoord     `json:"path"`
+	WillCapture    bool            `json:"willCapture"`
+	CaptureSeat    SeatColor       `json:"captureSeat,omitempty"`
+	CaptureHorse   int             `json:"captureHorse,omitempty"`
+	CaptureTargets []CaptureTarget `json:"captureTargets,omitempty"`
+	WillCrown      bool            `json:"willCrown"`
+	WillBoost      bool            `json:"willBoost"`
+	WillLucky      bool            `json:"willLucky"`
+	TargetTrack    int             `json:"targetTrack"`
+	TargetHomeRank int             `json:"targetHomeRank"`
 }
 
 type GameEvent struct {

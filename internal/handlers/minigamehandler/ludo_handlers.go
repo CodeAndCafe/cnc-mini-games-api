@@ -73,6 +73,19 @@ func mapLudoEngineError(err error) *apperr.AppError {
 	}
 }
 
+func ludoBotNameForColor(c ludo.SeatColor) string {
+	switch c {
+	case ludo.ColorBlue:
+		return "Tuấn Mã Xanh AI"
+	case ludo.ColorYellow:
+		return "Chiến Mã Vàng AI"
+	case ludo.ColorGreen:
+		return "Ngựa Thần Lục AI"
+	default:
+		return "Kỵ Sĩ Đỏ AI"
+	}
+}
+
 func reassignLudoSeatColorsLocked(rm *ludoRoom) {
 	if rm == nil || len(rm.Players) == 0 {
 		return
@@ -83,7 +96,11 @@ func reassignLudoSeatColorsLocked(rm *ludoRoom) {
 	}
 	for i := range rm.Players {
 		rm.Players[i].SeatIndex = i
-		rm.Players[i].SeatColor = colors[i%len(colors)]
+		col := colors[i%len(colors)]
+		rm.Players[i].SeatColor = col
+		if rm.Players[i].IsBot {
+			rm.Players[i].DisplayName = ludoBotNameForColor(col)
+		}
 	}
 }
 

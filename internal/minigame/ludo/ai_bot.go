@@ -57,16 +57,20 @@ func scoreBotMove(g *GameState, p *PlayerState, mv LegalMove) int {
 	if mv.WillCrown {
 		score += 10000
 	}
-	// 2. Capture opponent horse (especially on medium/hard).
-	if mv.WillCapture {
+	// 2. Capture opponent horse(s) along sweep path or landing cell (multi-kick scales linearly!).
+	captureCount := len(mv.CaptureTargets)
+	if captureCount == 0 && mv.WillCapture {
+		captureCount = 1
+	}
+	if captureCount > 0 {
+		perCap := 4800
 		switch p.BotDifficulty {
 		case AIEasy:
-			score += 2200
+			perCap = 2200
 		case AIHard:
-			score += 6500
-		default:
-			score += 4800
+			perCap = 6500
 		}
+		score += perCap * captureCount
 	}
 	// 3. Deploy horse from stable to increase tactical options.
 	if mv.ActionType == MoveDeploy {

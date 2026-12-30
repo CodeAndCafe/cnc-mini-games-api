@@ -3,6 +3,7 @@ package monopoly
 import (
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/models/base"
 )
@@ -120,6 +121,7 @@ func (g *GameState) ProposeTrade(fromPlayerID string, payload ActionPayload) (*G
 		OfferGOOJF:     payload.OfferGOOJF,
 		RequestGOOJF:   payload.RequestGOOJF,
 		Status:         "pending",
+		CreatedAt:      base.FormatJSISO(time.Now().UTC()),
 	}
 	return g.appendEvent(GameEvent{
 		Type:    "trade_proposed",
@@ -236,6 +238,17 @@ func (g *GameState) RejectTrade(playerID string) (*GameEvent, error) {
 	}
 	to, _ := g.findPlayer(playerID)
 	from, _ := g.findPlayer(g.PendingTrade.FromPlayerID)
+	if from != nil && to != nil {
+		if from.RejectedTradeOffers == nil {
+			from.RejectedTradeOffers = make(map[string]int, len(g.PendingTrade.RequestTileIDs)+1)
+		}
+		for _, tid := range g.PendingTrade.RequestTileIDs {
+			from.RejectedTradeOffers[fmt.Sprintf("%s:%d", to.ID, tid)] = g.TurnNumber
+		}
+		for _, tid := range g.PendingTrade.OfferTileIDs {
+			from.RejectedTradeOffers[fmt.Sprintf("%s:%d", to.ID, tid)] = g.TurnNumber
+		}
+	}
 	g.PendingTrade = nil
 	return g.appendEvent(GameEvent{
 		Type:    "trade_rejected",

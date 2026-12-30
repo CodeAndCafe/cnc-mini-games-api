@@ -46,15 +46,15 @@ func TestLudoOnline2PLifecycleRollMoveStatsAndGuestClaim(t *testing.T) {
 		t.Fatalf("list ludo rooms = %d %s", recList.Code, recList.Body.String())
 	}
 
-	// 3. P2 joins by room code -> 2P gets opposite red + green colors!
+	// 3. P2 joins by room code -> 2P gets canonical opposite red + yellow colors!
 	recJoin := doJSON(t, mux, http.MethodPost, "/api/minigames/ludo/rooms/"+created.Room.RoomCode+"/join", map[string]any{}, p2Hdrs)
 	if recJoin.Code != http.StatusOK {
 		t.Fatalf("join ludo room = %d %s", recJoin.Code, recJoin.Body.String())
 	}
 	var joined ludoRoomEnvelopeResponse
 	_ = json.Unmarshal(recJoin.Body.Bytes(), &joined)
-	if len(joined.Room.Players) != 2 || joined.Room.Players[0].SeatColor != ludo.ColorRed || joined.Room.Players[1].SeatColor != ludo.ColorGreen {
-		t.Fatalf("expected red/green opposite colors, got %+v", joined.Room.Players)
+	if len(joined.Room.Players) != 2 || joined.Room.Players[0].SeatColor != ludo.ColorRed || joined.Room.Players[1].SeatColor != ludo.ColorYellow {
+		t.Fatalf("expected canonical opposite red/yellow colors, got %+v", joined.Room.Players)
 	}
 
 	// 4. Host updates boardTheme via /config and starts match.
