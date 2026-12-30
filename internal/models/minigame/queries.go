@@ -183,6 +183,9 @@ func UpdateGuestDisplayName(ctx context.Context, q base.DBTX, guestID uuid.UUID,
 		); err != nil {
 			return apperr.FromError(err)
 		}
+		if err := renameLudoGuestInTx(ctx, runner, guestID, cleanName); err != nil {
+			return apperr.FromError(err)
+		}
 		return nil
 	}
 
@@ -470,6 +473,12 @@ func ClaimGuestProfileToUser(
 		return 0, apperr.FromError(err)
 	}
 	mergedGames += bomberMerged
+
+	ludoMerged, err := claimLudoGuestInTx(ctx, tx, guestID, userID, username, displayName, avatarURL)
+	if err != nil {
+		return 0, apperr.FromError(err)
+	}
+	mergedGames += ludoMerged
 
 	if err := tx.Commit(ctx); err != nil {
 		return 0, apperr.FromError(err)

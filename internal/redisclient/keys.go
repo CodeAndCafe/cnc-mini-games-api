@@ -95,6 +95,9 @@ const (
 
 	// KeyMinigameBomberLeaderboardVersion tracks Dat Boom Dai Chien HD leaderboard cache epoch.
 	KeyMinigameBomberLeaderboardVersion = "cnc:v1:minigame:bomber:lb:ver"
+
+	// KeyMinigameLudoLeaderboardVersion tracks Co Ca Ngua HD leaderboard cache epoch.
+	KeyMinigameLudoLeaderboardVersion = "cnc:v1:minigame:ludo:lb:ver"
 )
 
 // CachedUserProfile stores non-sensitive user profile and avatar fields in Valkey (never password hashes).
@@ -225,4 +228,9 @@ func KeyMinigameKittensLeaderboard(ver uint64, querySignature string) string {
 // KeyMinigameBomberLeaderboard builds the versioned cache key for Dat Boom Dai Chien HD leaderboard queries.
 func KeyMinigameBomberLeaderboard(ver uint64, querySignature string) string {
 	return fmt.Sprintf("cnc:v1:minigame:bomber:lb:v%d:%s", ver, hashSegment(querySignature))
+}
+
+// KeyMinigameLudoLeaderboard builds the versioned cache key for Co Ca Ngua HD leaderboard queries.
+func KeyMinigameLudoLeaderboard(ver uint64, querySignature string) string {
+	return fmt.Sprintf("cnc:v1:minigame:ludo:lb:v%d:%s", ver, hashSegment(querySignature))
 }

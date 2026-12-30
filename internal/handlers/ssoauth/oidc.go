@@ -40,7 +40,7 @@ var reservedSSOUsernames = map[string]struct{}{
 	"help": {}, "api": {}, "auth": {}, "login": {}, "logout": {}, "register": {},
 	"signup": {}, "signin": {}, "profile": {}, "settings": {}, "account": {},
 	"me": {}, "users": {}, "user": {}, "minigames": {}, "mini-game": {},
-	"monopoly": {}, "gunny": {}, "uno": {}, "kittens": {}, "bomber": {}, "health": {},
+	"monopoly": {}, "gunny": {}, "uno": {}, "kittens": {}, "bomber": {}, "ludo": {}, "health": {},
 }
 
 func isReservedSSOUsername(u string) bool {

@@ -82,7 +82,7 @@ func TestMobileReleaseS3SuccessHeadersCachingAndErrors(t *testing.T) {
 		lastPath = r.URL.Path
 		mu.Unlock()
 
-		if r.Method != http.MethodGet || r.URL.Path != "/cnc-mini-games/releases/android/latest.json" {
+		if r.Method != http.MethodGet || r.URL.Path != "/cnc-blog/releases/android/mini-games/latest.json" {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
@@ -113,7 +113,7 @@ func TestMobileReleaseS3SuccessHeadersCachingAndErrors(t *testing.T) {
 		Config: &config.AppConfig{
 			MobileReleaseS3Key: config.DefaultMobileReleaseS3Key,
 		},
-		S3: newTestS3Client(t, mockS3.URL, "cnc-mini-games"),
+		S3: newTestS3Client(t, mockS3.URL, "cnc-blog"),
 	}
 	h := newHandler(st)
 	h.nowFn = func() time.Time { return now }
@@ -224,8 +224,8 @@ func TestMobileReleaseS3SuccessHeadersCachingAndErrors(t *testing.T) {
 	mu.Lock()
 	gotPath := lastPath
 	mu.Unlock()
-	if gotPath != "/cnc-mini-games/releases/mini-games/android/latest.json" {
-		t.Fatalf("custom S3 key path = %q, want /cnc-mini-games/releases/mini-games/android/latest.json", gotPath)
+	if gotPath != "/cnc-blog/releases/mini-games/android/latest.json" {
+		t.Fatalf("custom S3 key path = %q, want /cnc-blog/releases/mini-games/android/latest.json", gotPath)
 	}
 
 	// 7. Invalid traversal key on config is refused without hitting S3
@@ -419,7 +419,7 @@ func TestMobileReleaseS3TakesPriorityOverManifestURL(t *testing.T) {
 			MobileReleaseS3Key:       config.DefaultMobileReleaseS3Key,
 			MobileReleaseManifestURL: tlsPublic.URL + "/latest.json",
 		},
-		S3: newTestS3Client(t, mockS3.URL, "cnc-mini-games"),
+		S3: newTestS3Client(t, mockS3.URL, "cnc-blog"),
 	}
 	h := newHandler(st)
 	h.manifestHTTP = tlsPublic.Client()

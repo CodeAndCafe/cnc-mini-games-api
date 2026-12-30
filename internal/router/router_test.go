@@ -146,12 +146,28 @@ func TestBuildAppHandlerRegistersAllMinigameRoutesAndGroups(t *testing.T) {
 		{http.MethodGet, "/api/minigames/bomber/leaderboard", "json_api_routes"},
 		{http.MethodGet, "/api/minigames/bomber/history", "json_api_routes"},
 
-		// SSE routes (all 5 games)
+		// Co Ca Ngua HD (Ludo)
+		{http.MethodGet, "/api/minigames/ludo/rooms", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/ludo/rooms", "json_api_routes"},
+		{http.MethodGet, "/api/minigames/ludo/rooms/ABC123", "json_api_routes"},
+		{http.MethodDelete, "/api/minigames/ludo/rooms/ABC123", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/ludo/rooms/ABC123/join", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/ludo/rooms/ABC123/config", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/ludo/rooms/ABC123/start", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/ludo/rooms/ABC123/action", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/ludo/rooms/ABC123/step-ai", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/ludo/rooms/ABC123/leave", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/ludo/rooms/ABC123/rematch", "json_api_routes"},
+		{http.MethodGet, "/api/minigames/ludo/leaderboard", "json_api_routes"},
+		{http.MethodGet, "/api/minigames/ludo/history", "json_api_routes"},
+
+		// SSE routes (all 6 games)
 		{http.MethodGet, "/api/minigames/monopoly/rooms/ABC123/stream", "sse_routes"},
 		{http.MethodGet, "/api/minigames/gunny/rooms/ABC123/stream", "sse_routes"},
 		{http.MethodGet, "/api/minigames/uno/rooms/ABC123/stream", "sse_routes"},
 		{http.MethodGet, "/api/minigames/kittens/rooms/ABC123/stream", "sse_routes"},
 		{http.MethodGet, "/api/minigames/bomber/rooms/ABC123/stream", "sse_routes"},
+		{http.MethodGet, "/api/minigames/ludo/rooms/ABC123/stream", "sse_routes"},
 	}
 
 	for _, tc := range cases {

@@ -37,6 +37,7 @@ const (
 	MigrationMinigameKittensSchema = "20261230_05_minigame_kittens"
 	MigrationMinigameHardening     = "20261230_08_minigame_verifier_and_indexes"
 	MigrationMinigameBomberSchema  = "20261230_09_minigame_bomber"
+	MigrationMinigameLudoSchema    = "20261230_10_minigame_ludo"
 )
 
 func hasExplicitConnectTimeout(databaseURL string) bool {
@@ -200,6 +201,7 @@ func EnsureSchema(ctx context.Context, conn *pgxpool.Conn) error {
 		{MigrationMinigameKittensSchema, MinigameKittensSchemaSQL, "kittens"},
 		{MigrationMinigameHardening, MinigameHardeningSchemaSQL, "hardening"},
 		{MigrationMinigameBomberSchema, MinigameBomberSchemaSQL, "bomber"},
+		{MigrationMinigameLudoSchema, MinigameLudoSchemaSQL, "ludo"},
 	}
 
 	required := make([]string, len(migrations))

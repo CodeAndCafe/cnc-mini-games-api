@@ -349,6 +349,7 @@ func createOrResumeGuestSession(w http.ResponseWriter, r *http.Request, st *stat
 						unoManagerForState(st).updateMemUnoGuestName(guestID, clean)
 						kittensManagerForState(st).updateMemKittensGuestName(guestID, clean)
 						bomberManagerForState(st).updateMemBomberGuestName(guestID, clean)
+						ludoManagerForState(st).updateMemLudoGuestName(guestID, clean)
 					}
 				}
 				signed := setGuestCookie(w, st, doc.ID)
@@ -482,6 +483,7 @@ func patchGuestSession(w http.ResponseWriter, r *http.Request, st *state.AppStat
 		unoMgr.updateMemUnoGuestName(guestID, cleanName)
 		kittensMgr.updateMemKittensGuestName(guestID, cleanName)
 		bomberManagerForState(st).updateMemBomberGuestName(guestID, cleanName)
+		ludoManagerForState(st).updateMemLudoGuestName(guestID, cleanName)
 	}
 
 	signed := setGuestCookie(w, st, doc.ID)
@@ -555,6 +557,7 @@ func claimGuestSession(w http.ResponseWriter, r *http.Request, st *state.AppStat
 		mergedGames += unoMgr.claimMemUnoGuestToUser(guestID, reg)
 		mergedGames += kittensMgr.claimMemKittensGuestToUser(guestID, reg)
 		mergedGames += bomberManagerForState(st).claimMemBomberGuestToUser(guestID, reg)
+		mergedGames += ludoManagerForState(st).claimMemLudoGuestToUser(guestID, reg)
 	}
 
 	clearGuestCookie(w, st)

@@ -67,8 +67,8 @@ func NormalizeRauthyIssuer(raw string) string {
 	return trimmed
 }
 
-// DefaultMobileReleaseS3Key is the default S3 object key for the Android release manifest.
-const DefaultMobileReleaseS3Key = "releases/android/latest.json"
+// DefaultMobileReleaseS3Key is the default S3 object key for the Android release manifest inside the shared cnc-blog bucket.
+const DefaultMobileReleaseS3Key = "releases/android/mini-games/latest.json"
 
 // NormalizeHTTPURL validates and normalizes an http:// or https:// URL with a host,
 // stripping surrounding JS whitespace and trailing slashes.

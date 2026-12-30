@@ -16,6 +16,7 @@ import (
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/minigame/bomber"
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/minigame/gunny"
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/minigame/kittens"
+	"github.com/CodeAndCafe/cnc-mini-games-api/internal/minigame/ludo"
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/minigame/monopoly"
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/minigame/uno"
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/state"
@@ -63,6 +64,13 @@ var allFourGames = []gameTestSpec{
 		basePath:         "/api/minigames/bomber/rooms",
 		createWaitingReq: map[string]any{"mode": "online_pvp", "mapId": "cafe_plaza", "maxPlayers": 2, "aiCount": 0, "autoStart": false},
 		joinReq:          map[string]any{"characterId": "cyber"},
+		startReq:         map[string]any{},
+	},
+	{
+		name:             "ludo",
+		basePath:         "/api/minigames/ludo/rooms",
+		createWaitingReq: map[string]any{"mode": "classic_vn", "boardTheme": "royal_wood", "maxPlayers": 2, "aiCount": 0, "autoStart": false},
+		joinReq:          map[string]any{},
 		startReq:         map[string]any{},
 	},
 }
@@ -245,6 +253,22 @@ func forceFinishRoomForGame(st *state.AppState, gameName, roomID string) {
 		rm.Game.Phase = bomber.PhaseMatchOver
 		rm.Game.FinalStandings = bomber.ComputeFinalStandings(rm.Game)
 		persistCompletedBomberMatchIfNeeded(ctx, st, mgr, rm)
+		rm.mu.Unlock()
+	case "ludo":
+		mgr := ludoManagerForState(st)
+		rm := mgr.getRoom(roomID)
+		rm.mu.Lock()
+		rm.Game.Players[0].Horses[0] = ludo.HorseState{Index: 0, Location: ludo.LocationHome, TrackPos: -1, Steps: 61, HomeRank: 6, Locked: true}
+		rm.Game.Players[0].Horses[1] = ludo.HorseState{Index: 1, Location: ludo.LocationHome, TrackPos: -1, Steps: 60, HomeRank: 5, Locked: true}
+		rm.Game.Players[0].Horses[2] = ludo.HorseState{Index: 2, Location: ludo.LocationHome, TrackPos: -1, Steps: 59, HomeRank: 4, Locked: true}
+		rm.Game.Players[0].Horses[3] = ludo.HorseState{Index: 3, Location: ludo.LocationHome, TrackPos: -1, Steps: 58, HomeRank: 3, Locked: true}
+		rm.Game.Players[0].HorsesFinished = 4
+		rm.Game.TurnNumber = 24
+		rm.Game.WinnerID = rm.Game.Players[0].ID
+		rm.Game.EndReason = "all_horses_crowned"
+		rm.Game.Phase = ludo.PhaseMatchOver
+		rm.Game.FinalStandings = ludo.ComputeFinalStandings(rm.Game)
+		persistCompletedLudoMatchIfNeeded(ctx, st, mgr, rm)
 		rm.mu.Unlock()
 	}
 }

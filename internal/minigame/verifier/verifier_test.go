@@ -7,6 +7,7 @@ import (
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/minigame/bomber"
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/minigame/gunny"
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/minigame/kittens"
+	"github.com/CodeAndCafe/cnc-mini-games-api/internal/minigame/ludo"
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/minigame/monopoly"
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/minigame/uno"
 )
@@ -408,5 +409,47 @@ func TestVerifyBomberMatchAndRunValidAndTampered(t *testing.T) {
 	}, fixedNow())
 	if badRun.IntegrityPassed || badRun.RankedEligible || len(badRun.Violations) < 4 {
 		t.Fatalf("expected tampered bomber run to fail >=4 checks, got %+v", badRun)
+	}
+}
+
+func TestVerifyLudoMatchValidAndTampered(t *testing.T) {
+	g, err := ludo.NewGame(ludo.NewGameConfig{
+		MatchID: "match-ludo-1", Mode: ludo.ModeClassicVN, BoardTheme: ludo.ThemeRoyalWood, Seed: 77,
+		Players: []ludo.PlayerConfig{
+			{ID: "p1", SeatIndex: 0, PlayerType: ludo.PlayerTypeUser, DisplayName: "LudoHero", CurrentELO: 1200},
+			{ID: "bot1", SeatIndex: 1, PlayerType: ludo.PlayerTypeBot, DisplayName: "LudoBot", IsBot: true, BotDifficulty: ludo.AIMedium},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewGame ludo: %v", err)
+	}
+	g.TurnNumber = 42
+	g.Players[0].Horses[0] = ludo.HorseState{Index: 0, Location: ludo.LocationHome, TrackPos: -1, Steps: 61, HomeRank: 6, Locked: true}
+	g.Players[0].Horses[1] = ludo.HorseState{Index: 1, Location: ludo.LocationHome, TrackPos: -1, Steps: 60, HomeRank: 5, Locked: true}
+	g.Players[0].Horses[2] = ludo.HorseState{Index: 2, Location: ludo.LocationHome, TrackPos: -1, Steps: 59, HomeRank: 4, Locked: true}
+	g.Players[0].Horses[3] = ludo.HorseState{Index: 3, Location: ludo.LocationHome, TrackPos: -1, Steps: 58, HomeRank: 3, Locked: true}
+	g.Players[0].HorsesFinished = 4
+	g.Players[0].Captures = 3
+	g.WinnerID = "p1"
+	g.EndReason = "all_horses_crowned"
+	g.Phase = ludo.PhaseMatchOver
+	g.FinalStandings = ludo.ComputeFinalStandings(g)
+
+	res := VerifyLudoMatch(g, 190, fixedNow())
+	if !res.IntegrityPassed || !res.RankedEligible || res.GameSlug != "ludo" || res.Outcome != OutcomeWin || res.WinnerID != "p1" {
+		t.Fatalf("expected valid ludo result, got %+v", res)
+	}
+	assertDigestDeterministic(t, res)
+
+	// Tampered: duplicate homeRank + bot non-zero ELO delta + wrong winner
+	gBad := *g
+	gBad.FinalStandings = append([]ludo.FinalStanding(nil), g.FinalStandings...)
+	gBad.Players = append([]ludo.PlayerState(nil), g.Players...)
+	gBad.Players[0].Horses[3].HomeRank = 6 // duplicate homeRank
+	gBad.FinalStandings[1].EloDelta = 40
+	gBad.WinnerID = "bot1"
+	resBad := VerifyLudoMatch(&gBad, 190, fixedNow())
+	if resBad.IntegrityPassed || resBad.RankedEligible || len(resBad.Violations) < 3 {
+		t.Fatalf("expected tampered ludo match to fail >=3 checks, got %+v", resBad)
 	}
 }
