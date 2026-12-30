@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/CodeAndCafe/cnc-mini-games-api/internal/minigame/bomber"
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/minigame/gunny"
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/minigame/kittens"
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/minigame/monopoly"
@@ -298,5 +299,114 @@ func TestVerifyKittensValidAndTampered(t *testing.T) {
 	resBad := VerifyKittens(gBad, 130, fixedNow())
 	if resBad.IntegrityPassed || resBad.RankedEligible || len(resBad.Violations) < 3 {
 		t.Fatalf("expected tampered kittens to fail >=3 checks, got passed=%v violations=%v", resBad.IntegrityPassed, resBad.Violations)
+	}
+}
+
+func TestVerifyBomberMatchAndRunValidAndTampered(t *testing.T) {
+	// 1. Valid PvP / AI Battle match win
+	g, err := bomber.NewGame(bomber.NewGameConfig{
+		MatchID: "match-bm-1",
+		Mode:    bomber.ModeAIBattle,
+		MapID:   bomber.MapPortalLab,
+		Seed:    42,
+		Players: []bomber.PlayerConfig{
+			{ID: "p1", SeatIndex: 0, PlayerType: bomber.PlayerTypeUser, DisplayName: "BomberHero", CharacterID: bomber.CharClassic, CurrentELO: 1200},
+			{ID: "bot1", SeatIndex: 1, PlayerType: bomber.PlayerTypeBot, DisplayName: "BomberBot", CharacterID: bomber.CharNinja, IsBot: true, BotDifficulty: bomber.AIMedium},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewGame bomber: %v", err)
+	}
+	g.Tick = 240
+	g.Players[1].Alive = false
+	g.Players[1].EliminatedOrder = 1
+	g.Players[1].EliminatedBy = "p1"
+	g.Players[0].Kills = 1
+	g.Players[0].Score = 2600
+	g.WinnerID = "p1"
+	g.EndReason = "last_survivor"
+	g.Phase = bomber.PhaseMatchOver
+	g.FinalStandings = bomber.ComputeFinalStandings(g)
+
+	res := VerifyBomberMatch(g, 20, fixedNow())
+	if !res.IntegrityPassed || !res.RankedEligible || res.GameSlug != "bomber" || res.Outcome != OutcomeWin || res.WinnerID != "p1" {
+		t.Fatalf("expected valid bomber match result, got %+v", res)
+	}
+	assertDigestDeterministic(t, res)
+
+	// Tampered bomber match: negative score + bot non-zero ELO delta + wrong winner
+	gBad := *g
+	gBad.FinalStandings = append([]bomber.FinalStanding(nil), g.FinalStandings...)
+	gBad.FinalStandings[0].Score = -50
+	gBad.FinalStandings[1].EloDelta = 25
+	gBad.WinnerID = "bot1"
+	resBad := VerifyBomberMatch(&gBad, 20, fixedNow())
+	if resBad.IntegrityPassed || resBad.RankedEligible || len(resBad.Violations) < 3 {
+		t.Fatalf("expected tampered bomber match to fail >=3 checks, got %+v", resBad)
+	}
+
+	// 2. Valid Campaign run
+	score, before, after, delta := bomber.ComputeRunScoreAndELO(bomber.RunScoreInput{
+		Mode:              bomber.ModeCampaign,
+		Stage:             5,
+		Victory:           true,
+		StageCleared:      5,
+		MonstersKilled:    9,
+		CratesBroken:      16,
+		PowerupsCollected: 4,
+		BossKilled:        true,
+		EasterEggsFound:   2,
+		ComboMax:          3,
+		DurationSec:       65,
+		CurrentELO:        1200,
+		MatchesPlayed:     2,
+	})
+	runRes := VerifyBomberRun(BomberRunVerifyInput{
+		MatchID:           "run-bm-1",
+		PlayerID:          "p1",
+		DisplayName:       "BomberHero",
+		Mode:              bomber.ModeCampaign,
+		Stage:             5,
+		Victory:           true,
+		StageCleared:      5,
+		MonstersKilled:    9,
+		CratesBroken:      16,
+		PowerupsCollected: 4,
+		BossKilled:        true,
+		EasterEggsFound:   2,
+		ComboMax:          3,
+		DurationSec:       65,
+		RunTokenValid:     true,
+		Score:             score,
+		EloBefore:         before,
+		EloAfter:          after,
+		EloDelta:          delta,
+		MatchesPlayed:     2,
+	}, fixedNow())
+	if !runRes.IntegrityPassed || !runRes.RankedEligible || runRes.Outcome != OutcomeWin || runRes.GameSlug != "bomber" {
+		t.Fatalf("expected valid bomber run result, got %+v", runRes)
+	}
+	assertDigestDeterministic(t, runRes)
+
+	// Tampered run: invalid token + impossible counts + boss on non-boss stage 1 + forged score
+	badRun := VerifyBomberRun(BomberRunVerifyInput{
+		MatchID:        "run-bm-bad",
+		PlayerID:       "p1",
+		DisplayName:    "Cheater",
+		Mode:           bomber.ModeCampaign,
+		Stage:          1,
+		Victory:        true,
+		StageCleared:   1,
+		MonstersKilled: 999,
+		BossKilled:     true,
+		DurationSec:    0,
+		RunTokenValid:  false,
+		Score:          999999,
+		EloBefore:      1200,
+		EloAfter:       1300,
+		EloDelta:       100,
+	}, fixedNow())
+	if badRun.IntegrityPassed || badRun.RankedEligible || len(badRun.Violations) < 4 {
+		t.Fatalf("expected tampered bomber run to fail >=4 checks, got %+v", badRun)
 	}
 }

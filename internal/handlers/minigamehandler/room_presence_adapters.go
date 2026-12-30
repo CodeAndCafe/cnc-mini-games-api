@@ -6,6 +6,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/CodeAndCafe/cnc-mini-games-api/internal/minigame/bomber"
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/minigame/gunny"
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/minigame/kittens"
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/minigame/monopoly"
@@ -565,4 +566,148 @@ func (m *KittensRoomManager) sweepExpiredWithState(st *state.AppState, now time.
 // DELETE /api/minigames/kittens/rooms/{id}
 func deleteKittensRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 	handleDeleteManagedRoom(w, r, st, "mg:kittens:room:delete", "Không tìm thấy phòng chơi Mèo Nổ", &kittensManagerForState(st).roomIndex)
+}
+
+// --- Bomber managedRoom adapter ---
+
+func (rm *bomberRoom) lock()                         { rm.mu.Lock() }
+func (rm *bomberRoom) unlock()                       { rm.mu.Unlock() }
+func (rm *bomberRoom) id() uuid.UUID                 { return rm.ID }
+func (rm *bomberRoom) code() string                  { return rm.Code }
+func (rm *bomberRoom) isClosedLocked() bool          { return rm.closed }
+func (rm *bomberRoom) statusLocked() string          { return rm.Status }
+func (rm *bomberRoom) updatedAtLocked() time.Time    { return rm.UpdatedAt }
+func (rm *bomberRoom) startedAtLocked() time.Time    { return rm.StartedAt }
+func (rm *bomberRoom) finishedAtLocked() *time.Time  { return rm.FinishedAt }
+func (rm *bomberRoom) presenceLocked() *roomPresence { return &rm.presence }
+func (rm *bomberRoom) hostIDLocked() string          { return rm.HostActorID }
+func (rm *bomberRoom) bumpVersionLocked() int64      { rm.Version++; return rm.Version }
+func (rm *bomberRoom) closeLocked(reason string) {
+	rm.closed = true
+	rm.closedReason = reason
+	rm.presence.clear()
+	if rm.tickCancel != nil {
+		rm.tickCancel()
+		rm.tickCancel = nil
+	}
+}
+func (rm *bomberRoom) bumpVersionAndTouchLocked(t time.Time) int64 {
+	rm.Version++
+	rm.UpdatedAt = t
+	return rm.Version
+}
+
+func (rm *bomberRoom) humanIDsLocked() []string {
+	out := make([]string, 0, len(rm.Players))
+	for i := range rm.Players {
+		if !rm.Players[i].IsBot {
+			out = append(out, rm.Players[i].ID)
+		}
+	}
+	return out
+}
+
+func (rm *bomberRoom) isSeatedHumanLocked(playerID string) bool {
+	for i := range rm.Players {
+		if rm.Players[i].ID == playerID && !rm.Players[i].IsBot {
+			return true
+		}
+	}
+	return false
+}
+
+func (rm *bomberRoom) isConnectedLocked(playerID string) bool {
+	for i := range rm.Players {
+		if rm.Players[i].ID == playerID {
+			return rm.Players[i].Connected
+		}
+	}
+	return false
+}
+
+func (rm *bomberRoom) setConnectedLocked(playerID string, connected bool) {
+	for i := range rm.Players {
+		if rm.Players[i].ID == playerID {
+			rm.Players[i].Connected = connected
+			return
+		}
+	}
+}
+
+func (rm *bomberRoom) removeWaitingHumansLocked(stale map[string]bool) {
+	next := make([]BomberRoomPlayerSummaryDTO, 0, len(rm.Players))
+	for _, p := range rm.Players {
+		if !p.IsBot && stale[p.ID] {
+			continue
+		}
+		p.SeatIndex = len(next)
+		next = append(next, p)
+	}
+	rm.Players = next
+}
+
+func (rm *bomberRoom) convertPlayingHumansToBotsLocked(stale map[string]bool) {
+	for i := range rm.Players {
+		if !rm.Players[i].IsBot && stale[rm.Players[i].ID] {
+			rm.Players[i].Connected = false
+			rm.Players[i].IsHost = false
+			rm.Players[i].IsBot = true
+			rm.Players[i].PlayerType = bomber.PlayerTypeBot
+			rm.Players[i].BotDifficulty = bomber.AIMedium
+		}
+	}
+	if rm.Game != nil {
+		for j := range rm.Game.Players {
+			if stale[rm.Game.Players[j].ID] {
+				rm.Game.Players[j].IsBot = true
+				rm.Game.Players[j].PlayerType = bomber.PlayerTypeBot
+				rm.Game.Players[j].BotDifficulty = bomber.AIMedium
+			}
+		}
+	}
+}
+
+func (rm *bomberRoom) pickReplacementHostLocked() string {
+	fallback := ""
+	for i := range rm.Players {
+		if rm.Players[i].IsBot {
+			continue
+		}
+		if fallback == "" {
+			fallback = rm.Players[i].ID
+		}
+		if rm.Players[i].Connected {
+			return rm.Players[i].ID
+		}
+	}
+	return fallback
+}
+
+func (rm *bomberRoom) assignHostLocked(hostID string) {
+	rm.HostActorID = hostID
+	for i := range rm.Players {
+		rm.Players[i].IsHost = rm.Players[i].ID == hostID && !rm.Players[i].IsBot
+	}
+}
+
+func (rm *bomberRoom) touchSeatedPlayerLocked(playerID string, now time.Time) bool {
+	return touchManagedSeatedPlayerLocked(rm, playerID, now)
+}
+func (rm *bomberRoom) touchAllHumansLocked(now time.Time) { touchManagedAllHumansLocked(rm, now) }
+func (rm *bomberRoom) onSSEConnect(st *state.AppState, id string) bool {
+	return onManagedSSEConnect(st, rm, id)
+}
+func (rm *bomberRoom) onSSEDisconnect(st *state.AppState, id string) {
+	onManagedSSEDisconnect(st, rm, id)
+}
+func (m *BomberRoomManager) deleteSoleHostWaitingRooms(st *state.AppState, h string) {
+	deleteSoleHostWaitingManagedRooms(st, &m.roomIndex, h)
+}
+func (m *BomberRoomManager) sweepExpiredWithState(st *state.AppState, now time.Time) {
+	sweepManagedRooms(st, &m.roomIndex, now)
+}
+
+// DELETE /api/minigames/bomber/rooms/{id}
+func deleteBomberRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) {
+	handleDeleteManagedRoom(w, r, st, "mg:bomber:room:delete", "Không tìm thấy phòng chơi Đặt Boom", &bomberManagerForState(st).roomIndex)
 }

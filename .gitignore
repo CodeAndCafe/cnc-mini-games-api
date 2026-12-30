@@ -2,10 +2,13 @@
 logs/
 *.log
 
-# Environment files
+# Environment files & secrets (NEVER commit or push!)
 .env
 .env.*
+*.env
 !.env.example
+.secrets/
+keystore.pass
 
 # Secrets & certificates
 *.key
@@ -13,6 +16,8 @@ logs/
 *.crt
 *.pfx
 *.p12
+*.jks
+*.keystore
 
 # MacOS & Windows
 .DS_Store

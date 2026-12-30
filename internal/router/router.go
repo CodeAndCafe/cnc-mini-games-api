@@ -12,6 +12,7 @@ import (
 
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/apperr"
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/handlers/minigamehandler"
+	"github.com/CodeAndCafe/cnc-mini-games-api/internal/handlers/mobilerelease"
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/handlers/ssoauth"
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/middleware"
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/realtime"
@@ -143,6 +144,7 @@ func buildAppHandlerWithGroups(st *state.AppState) ([]routeGroup, http.Handler) 
 	registerAllGroups := func(jsonMux, sseMux *http.ServeMux) {
 		registerHealthRoutes(jsonMux, st)
 		ssoauth.RegisterRoutes(jsonMux, st)
+		mobilerelease.RegisterRoutes(jsonMux, st)
 		minigamehandler.RegisterJSONRoutes(jsonMux, st)
 		minigamehandler.RegisterSSERoutes(sseMux, st)
 	}

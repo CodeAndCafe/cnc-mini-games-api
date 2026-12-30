@@ -106,3 +106,123 @@ func TestValidateProductionLookupFailClosed(t *testing.T) {
 		t.Fatalf("bare RAUTHY_ISSUER failed normalization: %+v", cfgBare.Rauthy)
 	}
 }
+
+func TestS3AndMobileReleaseConfigValidation(t *testing.T) {
+	baseProd := func() map[string]string {
+		return map[string]string{
+			"NODE_ENV":            "production",
+			"PORT":                "3001",
+			"HOST_NAME":           "0.0.0.0",
+			"DATABASE_URL":        "postgres://u:p@db:5432/cnc_mini_games",
+			"ACCESS_TOKEN_SECRET": "jwt-secret",
+			"SESSION_SECRET":      "sess-secret",
+			"CORS_ORIGIN":         "https://mini-games.codeandcafe.com",
+			"APP_URL":             "https://mini-games.codeandcafe.com",
+			"BACKEND_URL":         "https://api-mini-games.codeandcafe.com",
+		}
+	}
+
+	// Default mobile release S3 key and empty manifest URL when unset.
+	defCfg := FromEnvWithLookup(mapLookup(baseProd()))
+	if defCfg.S3 != nil {
+		t.Fatalf("expected nil S3 when unset, got %+v", defCfg.S3)
+	}
+	if defCfg.MobileReleaseS3Key != DefaultMobileReleaseS3Key {
+		t.Fatalf("default MobileReleaseS3Key = %q, want %q", defCfg.MobileReleaseS3Key, DefaultMobileReleaseS3Key)
+	}
+	if defCfg.MobileReleaseManifestURL != "" {
+		t.Fatalf("default MobileReleaseManifestURL = %q, want empty", defCfg.MobileReleaseManifestURL)
+	}
+
+	// Partial S3_* config in production must fail closed.
+	partial := baseProd()
+	partial["S3_ENDPOINT"] = "https://s3.codeandcafe.com"
+	if err := ValidateProductionLookup(mapLookup(partial)); err == nil || !strings.Contains(err.Error(), "S3_BUCKET") {
+		t.Fatalf("partial S3_* in production must fail closed, got %v", err)
+	}
+
+	// Complete S3_* config passes production validation and redacts secret.
+	full := baseProd()
+	full["S3_ENDPOINT"] = "https://s3.codeandcafe.com/"
+	full["S3_PUBLIC_URL"] = "https://s3.codeandcafe.com/cnc-mini-games/"
+	full["S3_BUCKET"] = "cnc-mini-games"
+	full["S3_REGION"] = "us-east-1"
+	full["S3_ACCESS_KEY_ID"] = "AKIAIOSFODNN7EXAMPLE"
+	full["S3_SECRET_ACCESS_KEY"] = "super-secret-s3-key"
+	full["MOBILE_RELEASE_S3_KEY"] = "/releases/mini-games/android/latest.json"
+	full["MOBILE_RELEASE_MANIFEST_URL"] = "https://s3.codeandcafe.com/cnc-mini-games/releases/android/latest.json"
+	if err := ValidateProductionLookup(mapLookup(full)); err != nil {
+		t.Fatalf("valid full S3 + mobile release config rejected: %v", err)
+	}
+	cfg := FromEnvWithLookup(mapLookup(full))
+	if cfg.S3 == nil ||
+		cfg.S3.Endpoint != "https://s3.codeandcafe.com" ||
+		cfg.S3.PublicURL != "https://s3.codeandcafe.com/cnc-mini-games" ||
+		cfg.S3.Bucket != "cnc-mini-games" ||
+		cfg.S3.Region != "us-east-1" {
+		t.Fatalf("unexpected S3Config: %+v", cfg.S3)
+	}
+	if cfg.MobileReleaseS3Key != "releases/mini-games/android/latest.json" {
+		t.Fatalf("MobileReleaseS3Key = %q", cfg.MobileReleaseS3Key)
+	}
+	if cfg.MobileReleaseManifestURL != "https://s3.codeandcafe.com/cnc-mini-games/releases/android/latest.json" {
+		t.Fatalf("MobileReleaseManifestURL = %q", cfg.MobileReleaseManifestURL)
+	}
+	if strings.Contains(cfg.String(), "super-secret-s3-key") || !strings.Contains(cfg.S3.String(), "SecretAccessKey:[REDACTED]") {
+		t.Fatalf("S3 secret redaction failed: %s", cfg.String())
+	}
+
+	// Invalid S3_ENDPOINT or S3_PUBLIC_URL fails closed in production.
+	badEndpoint := baseProd()
+	for k, v := range full {
+		badEndpoint[k] = v
+	}
+	badEndpoint["S3_ENDPOINT"] = "ftp://s3.codeandcafe.com"
+	if err := ValidateProductionLookup(mapLookup(badEndpoint)); err == nil {
+		t.Fatal("invalid S3_ENDPOINT should be rejected")
+	}
+
+	// Traversal / malformed MOBILE_RELEASE_S3_KEY values must be rejected.
+	badKeys := []string{
+		"   ",
+		"/",
+		"../secret.json",
+		"releases/../secret.json",
+		"releases/./latest.json",
+		"releases//latest.json",
+		"releases/android/",
+		`releases\android\latest.json`,
+		"releases/android/latest.json?foo=bar",
+		"releases/android/latest.json#frag",
+	}
+	for _, bk := range badKeys {
+		if _, ok := NormalizeS3ObjectKey(bk); ok {
+			t.Errorf("NormalizeS3ObjectKey(%q) should fail", bk)
+		}
+		m := baseProd()
+		m["MOBILE_RELEASE_S3_KEY"] = bk
+		if err := ValidateProductionLookup(mapLookup(m)); err == nil {
+			t.Errorf("ValidateProductionLookup should reject MOBILE_RELEASE_S3_KEY=%q", bk)
+		}
+	}
+
+	// Non-HTTPS or malformed MOBILE_RELEASE_MANIFEST_URL must be rejected.
+	badURLs := []string{
+		"http://s3.codeandcafe.com/cnc-mini-games/releases/android/latest.json",
+		"https://user:pass@s3.codeandcafe.com/latest.json",
+		"https:///no-host/latest.json",
+		"https://s3.codeandcafe.com/latest.json#frag",
+		"file:///etc/passwd",
+		"   ",
+	}
+	for _, bu := range badURLs {
+		if _, ok := NormalizeHTTPSURL(bu); ok {
+			t.Errorf("NormalizeHTTPSURL(%q) should fail", bu)
+		}
+		m := baseProd()
+		m["MOBILE_RELEASE_MANIFEST_URL"] = bu
+		if err := ValidateProductionLookup(mapLookup(m)); err == nil {
+			t.Errorf("ValidateProductionLookup should reject MOBILE_RELEASE_MANIFEST_URL=%q", bu)
+		}
+	}
+}

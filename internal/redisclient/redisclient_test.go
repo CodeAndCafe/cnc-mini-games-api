@@ -170,8 +170,14 @@ func TestKeyBuildersClientIPAndNilFailOpen(t *testing.T) {
 	if KeyCVIndex != "cnc:v1:cv:idx" {
 		t.Fatalf("unexpected KeyCVIndex: %q", KeyCVIndex)
 	}
-	if KeyMobileReleaseAndroid != "cnc:v1:mobile:release:android" {
+	if KeyMobileReleaseAndroid != "cnc:v1:minigame:mobile:release:android" {
 		t.Fatalf("unexpected KeyMobileReleaseAndroid: %q", KeyMobileReleaseAndroid)
+	}
+	if KeyMinigameBomberLeaderboardVersion != "cnc:v1:minigame:bomber:lb:ver" {
+		t.Fatalf("unexpected KeyMinigameBomberLeaderboardVersion: %q", KeyMinigameBomberLeaderboardVersion)
+	}
+	if bk := KeyMinigameBomberLeaderboard(3, "all|all|elo||20|0"); !strings.HasPrefix(bk, "cnc:v1:minigame:bomber:lb:v3:") {
+		t.Fatalf("unexpected KeyMinigameBomberLeaderboard: %q", bk)
 	}
 	if TTLMobileRelease != 5*time.Minute {
 		t.Fatalf("unexpected TTLMobileRelease: %v", TTLMobileRelease)

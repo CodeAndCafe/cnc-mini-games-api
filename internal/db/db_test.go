@@ -19,6 +19,22 @@ func TestStandaloneSchemasHaveNoBlogUsersFKAndIncludeTrigramIndexes(t *testing.T
 	if strings.Contains(MinigameSchemaSQL, "REFERENCES users(") {
 		t.Fatal("MinigameSchemaSQL must NOT have a hard FK to blog users table")
 	}
+	if strings.Contains(MinigameBomberSchemaSQL, "REFERENCES users(") {
+		t.Fatal("MinigameBomberSchemaSQL must NOT have a hard FK to blog users table")
+	}
+	for _, want := range []string{
+		"minigame_bomber_matches",
+		"minigame_bomber_match_players",
+		"minigame_bomber_leaderboard",
+		"verified_result_json",
+		"idx_minigame_bomber_lb_elo",
+		"idx_minigame_bomber_lb_display_name_trgm",
+		"idx_minigame_bomber_lb_username_trgm",
+	} {
+		if !strings.Contains(MinigameBomberSchemaSQL, want) {
+			t.Errorf("MinigameBomberSchemaSQL missing %q", want)
+		}
+	}
 	for _, want := range []string{
 		"idx_minigame_uno_lb_display_name_trgm",
 		"idx_minigame_uno_lb_username_trgm",
@@ -95,8 +111,8 @@ func TestEnsureSchemaStandalonePostgresIdempotency(t *testing.T) {
 	if err := conn.QueryRow(ctx, "SELECT COUNT(*) FROM schema_migrations").Scan(&migCount); err != nil {
 		t.Fatalf("count schema_migrations: %v", err)
 	}
-	if migCount != 6 {
-		t.Fatalf("schema_migrations count = %d, want 6", migCount)
+	if migCount != 7 {
+		t.Fatalf("schema_migrations count = %d, want 7", migCount)
 	}
 }
 
@@ -220,25 +236,30 @@ func TestEnsureSchemaUpgradesPreExistingSharedBlogDatabase(t *testing.T) {
 		t.Fatalf("existing FK on minigame_guest_profiles should remain untouched: exists=%v err=%v", fkExists, err)
 	}
 
-	// 2. Verify new migration version recorded AND old 7 migration rows preserved (7 + 6 = 13).
+	// 2. Verify new migration versions recorded AND old 7 migration rows preserved (7 + 7 = 14).
 	var totalMigs int
 	if err := conn.QueryRow(ctx, "SELECT COUNT(*) FROM schema_migrations").Scan(&totalMigs); err != nil {
 		t.Fatalf("count schema_migrations: %v", err)
 	}
-	if totalMigs != 13 {
-		t.Fatalf("schema_migrations count = %d, want 13 (7 legacy + 6 minigame)", totalMigs)
+	if totalMigs != 14 {
+		t.Fatalf("schema_migrations count = %d, want 14 (7 legacy + 7 minigame)", totalMigs)
 	}
 	var hardeningRecorded bool
 	if err := conn.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE version = $1)", MigrationMinigameHardening).Scan(&hardeningRecorded); err != nil || !hardeningRecorded {
 		t.Fatalf("hardening migration %q not recorded: %v %v", MigrationMinigameHardening, hardeningRecorded, err)
 	}
+	var bomberRecorded bool
+	if err := conn.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE version = $1)", MigrationMinigameBomberSchema).Scan(&bomberRecorded); err != nil || !bomberRecorded {
+		t.Fatalf("bomber migration %q not recorded: %v %v", MigrationMinigameBomberSchema, bomberRecorded, err)
+	}
 
-	// 3. Verify verified_result_json exists on ALL 4 match tables.
+	// 3. Verify verified_result_json exists on ALL 5 match tables.
 	for _, tbl := range []string{
 		"minigame_monopoly_matches",
 		"minigame_gunny_matches",
 		"minigame_uno_matches",
 		"minigame_kittens_matches",
+		"minigame_bomber_matches",
 	} {
 		var hasCol bool
 		if err := conn.QueryRow(ctx, `
@@ -264,13 +285,16 @@ func TestEnsureSchemaUpgradesPreExistingSharedBlogDatabase(t *testing.T) {
 		t.Fatalf("unexpected official backfill: elo=%d best=%d wins=%d peak=%d", offELO, offBest, offWins, offPeak)
 	}
 
-	// 5. Verify all new indexes exist (Official Monopoly + 4 UNO/Kittens pg_trgm GIN indexes).
+	// 5. Verify all new indexes exist (Official Monopoly + UNO/Kittens/Bomber indexes).
 	for _, idx := range []string{
 		"idx_minigame_lb_official_elo",
 		"idx_minigame_uno_lb_display_name_trgm",
 		"idx_minigame_uno_lb_username_trgm",
 		"idx_minigame_kittens_lb_display_name_trgm",
 		"idx_minigame_kittens_lb_username_trgm",
+		"idx_minigame_bomber_lb_elo",
+		"idx_minigame_bomber_lb_display_name_trgm",
+		"idx_minigame_bomber_lb_username_trgm",
 	} {
 		var hasIdx bool
 		if err := conn.QueryRow(ctx, `

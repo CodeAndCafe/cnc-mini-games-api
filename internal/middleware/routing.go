@@ -134,7 +134,8 @@ func NormalizeExpressPath(rawPath string) string {
 				strings.EqualFold(second, "upload"),
 				strings.EqualFold(second, "media"),
 				strings.EqualFold(second, "me"),
-				strings.EqualFold(second, "livekit"):
+				strings.EqualFold(second, "livekit"),
+				strings.EqualFold(second, "mobile-app"):
 				for i := 1; i < len(segs); i++ {
 					segs[i] = makeASCIILower(segs[i])
 				}

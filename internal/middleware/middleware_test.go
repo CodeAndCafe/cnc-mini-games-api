@@ -147,6 +147,7 @@ func TestNormalizeExpressPathAndRedact(t *testing.T) {
 		{"/api/Categories/RustLang", "/api/categories/RustLang"},
 		{"/api/Blogs/650000000000000000000001/ReStOrE", "/api/blogs/650000000000000000000001/restore"},
 		{"/api/Users/Profile/", "/api/users/profile"},
+		{"/api/Mobile-App/Release/", "/api/mobile-app/release"},
 		{"/api/Upload/Images", "/api/upload/images"},
 		{"/api/Media/Image/", "/api/media/image"},
 		{"/api/Me/Stored/Blogs", "/api/me/stored/blogs"},

@@ -62,8 +62,9 @@ const (
 	// KeyCVIndex caches GET /api/cv indefinitely until any public CV changes.
 	KeyCVIndex = "cnc:v1:cv:idx"
 
-	// KeyMobileReleaseAndroid caches GET /api/mobile-app/release JSON fetched from S3.
-	KeyMobileReleaseAndroid = "cnc:v1:mobile:release:android"
+	// KeyMobileReleaseAndroid caches GET /api/mobile-app/release JSON fetched from S3,
+	// namespaced under minigame so a shared Redis/Valkey instance never collides with cnc-blog.
+	KeyMobileReleaseAndroid = "cnc:v1:minigame:mobile:release:android"
 
 	// KeyPresenceActive indexes users currently holding foreground presence sessions.
 	KeyPresenceActive = "cnc:v1:presence:active"
@@ -91,6 +92,9 @@ const (
 
 	// KeyMinigameKittensLeaderboardVersion tracks Exploding Kittens Studio-HD leaderboard cache epoch.
 	KeyMinigameKittensLeaderboardVersion = "cnc:v1:minigame:kittens:lb:ver"
+
+	// KeyMinigameBomberLeaderboardVersion tracks Dat Boom Dai Chien HD leaderboard cache epoch.
+	KeyMinigameBomberLeaderboardVersion = "cnc:v1:minigame:bomber:lb:ver"
 )
 
 // CachedUserProfile stores non-sensitive user profile and avatar fields in Valkey (never password hashes).
@@ -216,4 +220,9 @@ func KeyMinigameUnoLeaderboard(ver uint64, querySignature string) string {
 // KeyMinigameKittensLeaderboard builds the versioned cache key for Exploding Kittens Studio-HD leaderboard queries.
 func KeyMinigameKittensLeaderboard(ver uint64, querySignature string) string {
 	return fmt.Sprintf("cnc:v1:minigame:kittens:lb:v%d:%s", ver, hashSegment(querySignature))
+}
+
+// KeyMinigameBomberLeaderboard builds the versioned cache key for Dat Boom Dai Chien HD leaderboard queries.
+func KeyMinigameBomberLeaderboard(ver uint64, querySignature string) string {
+	return fmt.Sprintf("cnc:v1:minigame:bomber:lb:v%d:%s", ver, hashSegment(querySignature))
 }

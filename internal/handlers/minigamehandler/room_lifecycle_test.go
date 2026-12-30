@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/middleware"
+	"github.com/CodeAndCafe/cnc-mini-games-api/internal/minigame/bomber"
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/minigame/gunny"
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/minigame/kittens"
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/minigame/monopoly"
@@ -55,6 +56,13 @@ var allFourGames = []gameTestSpec{
 		basePath:         "/api/minigames/kittens/rooms",
 		createWaitingReq: map[string]any{"mode": "classic", "maxPlayers": 2, "aiCount": 0, "autoStart": false},
 		joinReq:          map[string]any{"avatarId": "ninja"},
+		startReq:         map[string]any{},
+	},
+	{
+		name:             "bomber",
+		basePath:         "/api/minigames/bomber/rooms",
+		createWaitingReq: map[string]any{"mode": "online_pvp", "mapId": "cafe_plaza", "maxPlayers": 2, "aiCount": 0, "autoStart": false},
+		joinReq:          map[string]any{"characterId": "cyber"},
 		startReq:         map[string]any{},
 	},
 }
@@ -222,6 +230,21 @@ func forceFinishRoomForGame(st *state.AppState, gameName, roomID string) {
 		rm.Game.Phase = kittens.PhaseMatchOver
 		rm.Game.FinalStandings = kittens.ComputeFinalStandings(rm.Game)
 		persistCompletedKittensMatchIfNeeded(ctx, st, mgr, rm)
+		rm.mu.Unlock()
+	case "bomber":
+		mgr := bomberManagerForState(st)
+		rm := mgr.getRoom(roomID)
+		rm.mu.Lock()
+		rm.Game.Players[1].Alive = false
+		rm.Game.Players[1].EliminatedOrder = 1
+		rm.Game.Players[1].EliminatedBy = rm.Game.Players[0].ID
+		rm.Game.Players[0].Kills = 1
+		rm.Game.Players[0].Score = 2500
+		rm.Game.WinnerID = rm.Game.Players[0].ID
+		rm.Game.EndReason = "last_survivor"
+		rm.Game.Phase = bomber.PhaseMatchOver
+		rm.Game.FinalStandings = bomber.ComputeFinalStandings(rm.Game)
+		persistCompletedBomberMatchIfNeeded(ctx, st, mgr, rm)
 		rm.mu.Unlock()
 	}
 }

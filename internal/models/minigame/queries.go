@@ -174,6 +174,15 @@ func UpdateGuestDisplayName(ctx context.Context, q base.DBTX, guestID uuid.UUID,
 		); err != nil {
 			return apperr.FromError(err)
 		}
+		if _, err := runner.Exec(
+			ctx,
+			`UPDATE minigame_bomber_leaderboard
+			 SET display_name = $1, updated_at = NOW()
+			 WHERE player_type = 'guest' AND player_id = $2`,
+			cleanName, guestID,
+		); err != nil {
+			return apperr.FromError(err)
+		}
 		return nil
 	}
 
@@ -455,6 +464,12 @@ func ClaimGuestProfileToUser(
 		return 0, apperr.FromError(err)
 	}
 	mergedGames += kittensMerged
+
+	bomberMerged, err := claimBomberGuestInTx(ctx, tx, guestID, userID, username, displayName, avatarURL)
+	if err != nil {
+		return 0, apperr.FromError(err)
+	}
+	mergedGames += bomberMerged
 
 	if err := tx.Commit(ctx); err != nil {
 		return 0, apperr.FromError(err)

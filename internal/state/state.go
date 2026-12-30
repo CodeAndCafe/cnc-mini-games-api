@@ -18,6 +18,7 @@ import (
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/middleware"
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/realtime"
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/redisclient"
+	"github.com/CodeAndCafe/cnc-mini-games-api/internal/s3"
 )
 
 // CachedUserProfile holds optional user profile metadata cached in memory
@@ -100,6 +101,7 @@ type AppState struct {
 	StartTime    time.Time
 	Realtime     *realtime.RealtimeHub
 	Redis        *redisclient.Client
+	S3           *s3.S3Client
 	UserCache    *UserProfileCache
 }
 
@@ -162,6 +164,19 @@ func BuildStateWithConfig(ctx context.Context, cfg *config.AppConfig) (*AppState
 		return nil, fmt.Errorf("DATABASE_URL is required in production")
 	}
 
+	var s3Client *s3.S3Client
+	if cfg.S3 != nil {
+		var err error
+		s3Client, err = s3.NewS3Client(*cfg.S3)
+		if err != nil {
+			if pool != nil {
+				pool.Close()
+			}
+			return nil, fmt.Errorf("failed to initialize S3 client: %w", err)
+		}
+		slog.Info("Initialized S3 client", "bucket", s3Client.Bucket(), "publicUrl", s3Client.PublicURL())
+	}
+
 	var redisClient *redisclient.Client
 	if cfg.Redis != nil {
 		var err error
@@ -193,6 +208,7 @@ func BuildStateWithConfig(ctx context.Context, cfg *config.AppConfig) (*AppState
 		StartTime:    time.Now(),
 		Realtime:     realtime.NewRealtimeHub(),
 		Redis:        redisClient,
+		S3:           s3Client,
 		UserCache:    NewUserProfileCache(),
 	}, nil
 }

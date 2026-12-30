@@ -51,6 +51,10 @@ func TestBuildAppHandlerRegistersAllMinigameRoutesAndGroups(t *testing.T) {
 		{http.MethodHead, "/health", "json_api_routes"},
 		{http.MethodGet, "/health/ready", "json_api_routes"},
 
+		// Mobile release manifest
+		{http.MethodGet, "/api/mobile-app/release", "json_api_routes"},
+		{http.MethodHead, "/api/mobile-app/release", "json_api_routes"},
+
 		// Rauthy OIDC SSO, password login & profile/logout
 		{http.MethodPost, "/api/users/login", "json_api_routes"},
 		{http.MethodPost, "/api/auth/login", "json_api_routes"},
@@ -125,11 +129,29 @@ func TestBuildAppHandlerRegistersAllMinigameRoutesAndGroups(t *testing.T) {
 		{http.MethodGet, "/api/minigames/kittens/leaderboard", "json_api_routes"},
 		{http.MethodGet, "/api/minigames/kittens/history", "json_api_routes"},
 
-		// SSE routes (all 4 games)
+		// Dat Boom Dai Chien HD (Bomber)
+		{http.MethodGet, "/api/minigames/bomber/rooms", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/bomber/rooms", "json_api_routes"},
+		{http.MethodGet, "/api/minigames/bomber/rooms/ABC123", "json_api_routes"},
+		{http.MethodDelete, "/api/minigames/bomber/rooms/ABC123", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/bomber/rooms/ABC123/join", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/bomber/rooms/ABC123/config", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/bomber/rooms/ABC123/start", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/bomber/rooms/ABC123/action", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/bomber/rooms/ABC123/step-ai", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/bomber/rooms/ABC123/leave", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/bomber/rooms/ABC123/rematch", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/bomber/runs", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/bomber/runs/01900000-0000-7000-8000-000000000001/complete", "json_api_routes"},
+		{http.MethodGet, "/api/minigames/bomber/leaderboard", "json_api_routes"},
+		{http.MethodGet, "/api/minigames/bomber/history", "json_api_routes"},
+
+		// SSE routes (all 5 games)
 		{http.MethodGet, "/api/minigames/monopoly/rooms/ABC123/stream", "sse_routes"},
 		{http.MethodGet, "/api/minigames/gunny/rooms/ABC123/stream", "sse_routes"},
 		{http.MethodGet, "/api/minigames/uno/rooms/ABC123/stream", "sse_routes"},
 		{http.MethodGet, "/api/minigames/kittens/rooms/ABC123/stream", "sse_routes"},
+		{http.MethodGet, "/api/minigames/bomber/rooms/ABC123/stream", "sse_routes"},
 	}
 
 	for _, tc := range cases {
@@ -165,5 +187,16 @@ func TestHealthAndExpressCORS(t *testing.T) {
 	app.ServeHTTP(recReady, reqReady)
 	if recReady.Code != http.StatusOK || !strings.Contains(recReady.Body.String(), `"status":"ok"`) {
 		t.Fatalf("GET /health/ready = %d %s", recReady.Code, recReady.Body.String())
+	}
+
+	reqRelease := httptest.NewRequest(http.MethodGet, "/api/Mobile-App/Release/", nil)
+	reqRelease.Header.Set("Origin", "https://mini-games.codeandcafe.com")
+	recRelease := httptest.NewRecorder()
+	app.ServeHTTP(recRelease, reqRelease)
+	if recRelease.Code != http.StatusNotFound || !strings.Contains(recRelease.Body.String(), "Mobile release manifest not available") {
+		t.Fatalf("GET /api/Mobile-App/Release/ = %d %s", recRelease.Code, recRelease.Body.String())
+	}
+	if got := recRelease.Header().Get("Access-Control-Allow-Origin"); got != "https://mini-games.codeandcafe.com" {
+		t.Fatalf("release ACAO = %q, want https://mini-games.codeandcafe.com", got)
 	}
 }

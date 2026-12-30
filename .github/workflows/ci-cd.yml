@@ -78,7 +78,7 @@ jobs:
             exit 1
           fi
 
-          if docker image inspect cnc-mini-games-api:ci --format '{{range .Config.Env}}{{println .}}{{end}}' | grep -Eiq '(DATABASE_URL|POSTGRES_|REDIS_|VALKEY_|ACCESS_TOKEN_SECRET|SESSION_SECRET|RAUTHY_|CORS_ORIGIN|APP_URL|BACKEND_URL|localhost|codeandcafe\.com)'; then
+          if docker image inspect cnc-mini-games-api:ci --format '{{range .Config.Env}}{{println .}}{{end}}' | grep -Eiq '(DATABASE_URL|POSTGRES_|REDIS_|VALKEY_|ACCESS_TOKEN_SECRET|SESSION_SECRET|RAUTHY_|S3_|MOBILE_RELEASE_|CORS_ORIGIN|APP_URL|BACKEND_URL|localhost|codeandcafe\.com)'; then
             echo "ERROR: Hidden config or secret detected inside cnc-mini-games-api:ci image Config.Env!" >&2
             exit 1
           fi

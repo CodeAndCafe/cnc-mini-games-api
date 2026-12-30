@@ -67,6 +67,9 @@ func NormalizeRauthyIssuer(raw string) string {
 	return trimmed
 }
 
+// DefaultMobileReleaseS3Key is the default S3 object key for the Android release manifest.
+const DefaultMobileReleaseS3Key = "releases/android/latest.json"
+
 // NormalizeHTTPURL validates and normalizes an http:// or https:// URL with a host,
 // stripping surrounding JS whitespace and trailing slashes.
 func NormalizeHTTPURL(raw string) (string, bool) {
@@ -82,6 +85,134 @@ func NormalizeHTTPURL(raw string) (string, bool) {
 		return "", false
 	}
 	return trimmed, true
+}
+
+// NormalizeHTTPSURL validates and normalizes a strict https:// URL with a host and no embedded credentials.
+func NormalizeHTTPSURL(raw string) (string, bool) {
+	trimmed := trimJSWhitespace(raw)
+	if !strings.HasPrefix(trimmed, "https://") {
+		return "", false
+	}
+	for i := 0; i < len(trimmed); i++ {
+		if trimmed[i] < 0x20 || trimmed[i] == 0x7f {
+			return "", false
+		}
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return "", false
+	}
+	if parsed.Scheme != "https" || parsed.Hostname() == "" || parsed.User != nil || parsed.Fragment != "" {
+		return "", false
+	}
+	return trimmed, true
+}
+
+// NormalizeS3ObjectKey validates and normalizes a relative S3 object key (no traversal, query, or empty segments).
+func NormalizeS3ObjectKey(raw string) (string, bool) {
+	trimmed := strings.TrimLeft(trimJSWhitespace(raw), "/")
+	if trimmed == "" || strings.HasSuffix(trimmed, "/") {
+		return "", false
+	}
+	for i := 0; i < len(trimmed); i++ {
+		c := trimmed[i]
+		if c < 0x20 || c == 0x7f || c == '\\' || c == '?' || c == '#' {
+			return "", false
+		}
+	}
+	segments := strings.Split(trimmed, "/")
+	for _, seg := range segments {
+		if seg == "" || seg == "." || seg == ".." {
+			return "", false
+		}
+	}
+	return trimmed, true
+}
+
+// S3Config holds SeaweedFS / S3-compatible object storage configuration (path-style addressing).
+type S3Config struct {
+	Endpoint        string
+	PublicURL       string
+	Bucket          string
+	Region          string
+	AccessKeyID     string
+	SecretAccessKey string
+}
+
+func (s S3Config) String() string {
+	return fmt.Sprintf(
+		"S3Config{Endpoint:%q PublicURL:%q Bucket:%q Region:%q AccessKeyID:%q SecretAccessKey:[REDACTED]}",
+		s.Endpoint, s.PublicURL, s.Bucket, s.Region, s.AccessKeyID,
+	)
+}
+
+func (s S3Config) GoString() string { return s.String() }
+
+func (s S3Config) LogValue() slog.Value {
+	return slog.StringValue(s.String())
+}
+
+// ParseS3Config parses optional S3Config from lookup. Returns non-nil only when all 6 core S3_*
+// variables are present and valid.
+func ParseS3Config(lookup LookupFunc) *S3Config {
+	if lookup == nil {
+		return nil
+	}
+	trimmedNonEmpty := func(key string) (string, bool) {
+		v, ok := lookup(key)
+		if !ok {
+			return "", false
+		}
+		t := trimJSWhitespace(v)
+		if t == "" {
+			return "", false
+		}
+		return t, true
+	}
+
+	rawEndpoint, ok := lookup("S3_ENDPOINT")
+	if !ok {
+		return nil
+	}
+	endpoint, ok := NormalizeHTTPURL(rawEndpoint)
+	if !ok {
+		return nil
+	}
+
+	rawPublicURL, ok := lookup("S3_PUBLIC_URL")
+	if !ok {
+		return nil
+	}
+	publicURL, ok := NormalizeHTTPURL(rawPublicURL)
+	if !ok {
+		return nil
+	}
+
+	bucket, ok := trimmedNonEmpty("S3_BUCKET")
+	if !ok {
+		return nil
+	}
+	region, ok := trimmedNonEmpty("S3_REGION")
+	if !ok {
+		return nil
+	}
+	accessKeyID, ok := trimmedNonEmpty("S3_ACCESS_KEY_ID")
+	if !ok {
+		return nil
+	}
+	secretAccessKey, ok := trimmedNonEmpty("S3_SECRET_ACCESS_KEY")
+	if !ok {
+		return nil
+	}
+
+	return &S3Config{
+		Endpoint:        endpoint,
+		PublicURL:       publicURL,
+		Bucket:          bucket,
+		Region:          region,
+		AccessKeyID:     accessKeyID,
+		SecretAccessKey: secretAccessKey,
+	}
 }
 
 // RauthyConfig holds optional Rauthy OIDC SSO client settings.
@@ -187,17 +318,20 @@ func ParseRedisConfig(lookup LookupFunc) *RedisConfig {
 
 // AppConfig holds runtime application configuration.
 type AppConfig struct {
-	Port              uint16
-	HostName          string
-	DatabaseURL       string
-	AccessTokenSecret string
-	SessionSecret     string
-	IsProduction      bool
-	CorsOrigin        string
-	BackendURL        *string
-	AppURL            string
-	Rauthy            *RauthyConfig
-	Redis             *RedisConfig
+	Port                     uint16
+	HostName                 string
+	DatabaseURL              string
+	AccessTokenSecret        string
+	SessionSecret            string
+	IsProduction             bool
+	CorsOrigin               string
+	BackendURL               *string
+	AppURL                   string
+	Rauthy                   *RauthyConfig
+	Redis                    *RedisConfig
+	S3                       *S3Config
+	MobileReleaseS3Key       string
+	MobileReleaseManifestURL string
 }
 
 func (c AppConfig) String() string {
@@ -213,9 +347,13 @@ func (c AppConfig) String() string {
 	if c.Redis != nil {
 		redisStr = c.Redis.String()
 	}
+	s3Str := "<nil>"
+	if c.S3 != nil {
+		s3Str = c.S3.String()
+	}
 	return fmt.Sprintf(
-		"AppConfig{Port:%d HostName:%q DatabaseURL:[REDACTED] AccessTokenSecret:[REDACTED] SessionSecret:[REDACTED] IsProduction:%t CorsOrigin:%q BackendURL:%s AppURL:%q Rauthy:%s Redis:%s}",
-		c.Port, c.HostName, c.IsProduction, c.CorsOrigin, backendURL, c.AppURL, rauthyStr, redisStr,
+		"AppConfig{Port:%d HostName:%q DatabaseURL:[REDACTED] AccessTokenSecret:[REDACTED] SessionSecret:[REDACTED] IsProduction:%t CorsOrigin:%q BackendURL:%s AppURL:%q Rauthy:%s Redis:%s S3:%s MobileReleaseS3Key:%q MobileReleaseManifestURL:%q}",
+		c.Port, c.HostName, c.IsProduction, c.CorsOrigin, backendURL, c.AppURL, rauthyStr, redisStr, s3Str, c.MobileReleaseS3Key, c.MobileReleaseManifestURL,
 	)
 }
 
@@ -299,19 +437,39 @@ func FromEnvWithLookup(lookup LookupFunc) *AppConfig {
 	}
 
 	redisCfg := ParseRedisConfig(lookup)
+	s3Cfg := ParseS3Config(lookup)
+
+	mobileReleaseS3Key := DefaultMobileReleaseS3Key
+	if rawKey, ok := lookup("MOBILE_RELEASE_S3_KEY"); ok {
+		if normKey, valid := NormalizeS3ObjectKey(rawKey); valid {
+			mobileReleaseS3Key = normKey
+		} else {
+			mobileReleaseS3Key = ""
+		}
+	}
+
+	mobileReleaseManifestURL := ""
+	if rawURL, ok := lookup("MOBILE_RELEASE_MANIFEST_URL"); ok {
+		if normURL, valid := NormalizeHTTPSURL(rawURL); valid {
+			mobileReleaseManifestURL = normURL
+		}
+	}
 
 	return &AppConfig{
-		Port:              port,
-		HostName:          hostName,
-		DatabaseURL:       databaseURL,
-		AccessTokenSecret: accessTokenSecret,
-		SessionSecret:     sessionSecret,
-		IsProduction:      isProduction,
-		CorsOrigin:        corsOrigin,
-		BackendURL:        backendURL,
-		AppURL:            appURL,
-		Rauthy:            rauthy,
-		Redis:             redisCfg,
+		Port:                     port,
+		HostName:                 hostName,
+		DatabaseURL:              databaseURL,
+		AccessTokenSecret:        accessTokenSecret,
+		SessionSecret:            sessionSecret,
+		IsProduction:             isProduction,
+		CorsOrigin:               corsOrigin,
+		BackendURL:               backendURL,
+		AppURL:                   appURL,
+		Rauthy:                   rauthy,
+		Redis:                    redisCfg,
+		S3:                       s3Cfg,
+		MobileReleaseS3Key:       mobileReleaseS3Key,
+		MobileReleaseManifestURL: mobileReleaseManifestURL,
 	}
 }
 
@@ -384,6 +542,29 @@ func ValidateProductionLookup(lookup LookupFunc) error {
 		}
 	}
 
+	s3Keys := []string{
+		"S3_ENDPOINT",
+		"S3_PUBLIC_URL",
+		"S3_BUCKET",
+		"S3_REGION",
+		"S3_ACCESS_KEY_ID",
+		"S3_SECRET_ACCESS_KEY",
+	}
+	hasAnyS3 := false
+	for _, key := range s3Keys {
+		if _, ok := lookup(key); ok {
+			hasAnyS3 = true
+			break
+		}
+	}
+	if hasAnyS3 {
+		for _, key := range s3Keys {
+			if v, ok := lookup(key); !ok || trimJSWhitespace(v) == "" {
+				missing = append(missing, key)
+			}
+		}
+	}
+
 	if len(missing) > 0 {
 		return fmt.Errorf(
 			"NODE_ENV=production requires explicit environment variables (no hidden defaults): %s",
@@ -399,6 +580,27 @@ func ValidateProductionLookup(lookup LookupFunc) error {
 	if rawCB, ok := lookup("RAUTHY_CALLBACK_URL"); ok {
 		if _, valid := NormalizeHTTPURL(rawCB); !valid {
 			return fmt.Errorf("RAUTHY_CALLBACK_URL must be a valid http:// or https:// URL with a host")
+		}
+	}
+
+	if rawS3Endpoint, ok := lookup("S3_ENDPOINT"); ok {
+		if _, valid := NormalizeHTTPURL(rawS3Endpoint); !valid {
+			return fmt.Errorf("S3_ENDPOINT must be a valid http:// or https:// URL with a host")
+		}
+	}
+	if rawS3PublicURL, ok := lookup("S3_PUBLIC_URL"); ok {
+		if _, valid := NormalizeHTTPURL(rawS3PublicURL); !valid {
+			return fmt.Errorf("S3_PUBLIC_URL must be a valid http:// or https:// URL with a host")
+		}
+	}
+	if rawS3Key, ok := lookup("MOBILE_RELEASE_S3_KEY"); ok {
+		if _, valid := NormalizeS3ObjectKey(rawS3Key); !valid {
+			return fmt.Errorf("MOBILE_RELEASE_S3_KEY must be a valid relative S3 object key without path traversal")
+		}
+	}
+	if rawManifestURL, ok := lookup("MOBILE_RELEASE_MANIFEST_URL"); ok {
+		if _, valid := NormalizeHTTPSURL(rawManifestURL); !valid {
+			return fmt.Errorf("MOBILE_RELEASE_MANIFEST_URL must be a valid https:// URL with a host")
 		}
 	}
 
