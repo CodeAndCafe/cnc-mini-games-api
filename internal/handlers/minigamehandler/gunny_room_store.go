@@ -62,6 +62,7 @@ type gunnyRoom struct {
 	CreatedAt             time.Time
 	StartedAt             time.Time
 	TurnStartedAt         time.Time
+	TurnVisibleAt         time.Time
 	UpdatedAt             time.Time
 	FinishedAt            *time.Time
 }
@@ -362,7 +363,8 @@ func startGunnyGameLocked(ctx context.Context, st *state.AppState, rm *gunnyRoom
 	rm.Game = game
 	rm.Status = "playing"
 	rm.StartedAt = now
-	rm.TurnStartedAt = now
+	rm.TurnVisibleAt = now.Add(gunnyArenaLoadTime)
+	rm.beginTurnLocked(now)
 	rm.UpdatedAt = now
 	rm.touchAllHumansLocked(now)
 	rm.Version++

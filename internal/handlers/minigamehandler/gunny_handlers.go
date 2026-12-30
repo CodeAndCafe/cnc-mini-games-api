@@ -767,7 +767,7 @@ func submitGunnyAction(w http.ResponseWriter, r *http.Request, st *state.AppStat
 		return
 	}
 	if rm.Game.TurnNumber != prevTurn || rm.Game.ActiveActorID != prevActive {
-		rm.TurnStartedAt = now
+		rm.beginTurnLocked(now)
 	}
 	rm.Version++
 	rm.UpdatedAt = now
@@ -840,7 +840,7 @@ func stepGunnyAI(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 	}
 	if acted {
 		if rm.Game.TurnNumber != prevTurn || rm.Game.ActiveActorID != prevActive {
-			rm.TurnStartedAt = now
+			rm.beginTurnLocked(now)
 		}
 		rm.Version++
 		rm.UpdatedAt = now

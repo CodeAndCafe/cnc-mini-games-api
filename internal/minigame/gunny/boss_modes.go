@@ -509,7 +509,8 @@ func AdvanceChaosMutators(g *GameState) {
 	}
 
 	// Resolve environmental meteor_shower hazards when a new round starts.
-	if round > g.LastMeteorRound {
+	meteorAwaits := chaosMeteorAwaitsPlayers(g)
+	if round > g.LastMeteorRound && !meteorAwaits {
 		ResolveHazardZonesForOwner(g, "chaos_mutator", -1, g.LastShotReplay)
 	}
 
@@ -537,10 +538,14 @@ func AdvanceChaosMutators(g *GameState) {
 	}
 
 	// Periodic Meteor Shower hazard every 2 rounds while active.
-	if g.HasMutator(MutatorMeteorShower) && round > g.LastMeteorRound && round%2 == 0 {
+	if g.HasMutator(MutatorMeteorShower) && !meteorAwaits && round > g.LastMeteorRound && round%2 == 0 {
 		g.LastMeteorRound = round
 		players := livingTeamPlayers(g, 1)
 		if len(players) > 0 {
+			g.MeteorAwaiting = make(map[string]bool, len(players))
+			for _, pi := range players {
+				g.MeteorAwaiting[g.Actors[pi].ID] = true
+			}
 			p := &g.Actors[players[g.RNG.Intn(len(players))]]
 			SpawnHazardZone(g, HazardZone{
 				Kind:      "meteor",

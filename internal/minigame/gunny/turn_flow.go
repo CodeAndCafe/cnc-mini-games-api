@@ -57,6 +57,10 @@ func (g *GameState) advanceTurn() {
 	if g.checkVictory() {
 		return
 	}
+	if ended := g.findActorIndex(g.ActiveActorID); ended >= 0 {
+		consumeTurnEndDebuffs(&g.Actors[ended])
+		delete(g.MeteorAwaiting, g.ActiveActorID)
+	}
 	var ticks []StatusTickEvent
 	defer func() { g.attachStatusTicks(ticks) }()
 	ms := GetMapSpec(g.MapID)
@@ -163,9 +167,6 @@ func (g *GameState) advanceTurn() {
 		if active.Status.NoHoleTurns > 0 {
 			active.Status.NoHoleTurns--
 		}
-		if active.Status.SealedTurns > 0 {
-			active.Status.SealedTurns--
-		}
 		if active.Status.VulnerableTurns > 0 {
 			active.Status.VulnerableTurns--
 		}
@@ -173,7 +174,8 @@ func (g *GameState) advanceTurn() {
 		// Frozen turn auto-skip: adds full turn-equivalent delay and decrements FrozenTurns.
 		if active.Status.FrozenTurns > 0 {
 			active.Status.FrozenTurns--
-			active.Delay += CalcBaseDelay(active.Agility, active.Attack) + 300
+			consumeTurnEndDebuffs(active)
+			active.Delay += frozenSkipDelay(active)
 			g.StatusTickSeq++
 			ticks = append(ticks, StatusTickEvent{
 				Seq:         g.StatusTickSeq,

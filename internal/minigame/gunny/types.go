@@ -602,6 +602,7 @@ type GameState struct {
 	SquadSize        int               `json:"-"`
 	LastMutatorRound int               `json:"-"`
 	LastMeteorRound  int               `json:"-"`
+	MeteorAwaiting   map[string]bool   `json:"-"` // players yet to act since the last meteor telegraph
 }
 
 // HasMutator reports whether a Chaos Mutator is currently active in the match.

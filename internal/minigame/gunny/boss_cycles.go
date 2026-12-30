@@ -181,6 +181,9 @@ func runGuluKingCycle(g *GameState, bossIdx int, spec BossSpec, players []int, r
 			SfxCue:    "shield_up",
 		})
 		g.BossBanner = "Cảnh báo: Phá băng cho đồng đội ngay trước đòn Phá Băng lượt sau!"
+		if softenFreezeWithoutRescuer(g, players) {
+			g.BossBanner = "Không còn đồng đội phá băng: Đóng Băng chỉ kéo dài 1 lượt!"
+		}
 		g.pushEvent("boss", boss.ID, "Vua Gà Gulu bắn Đạn Băng và dựng Tường Pha Lê!", "Gulu King fired Frost Bomb and raised Crystal Wall!")
 
 	case 2:

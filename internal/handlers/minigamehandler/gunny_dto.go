@@ -505,7 +505,7 @@ func buildGunnyGameStateDTO(rm *gunnyRoom, g *gunny.GameState, viewerActorID str
 		WindTenths:       g.WindTenths,
 		Wind:             math.Round(float64(g.WindTenths)) / 10.0,
 		TurnStartedAt:    turnStart.UnixMilli(),
-		TurnTimeLimitSec: 20,
+		TurnTimeLimitSec: int(gunnyTurnTimeLimit / time.Second),
 		Actors:           actors,
 		Craters:          craters,
 		CrystalWalls:     walls,

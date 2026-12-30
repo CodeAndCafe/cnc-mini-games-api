@@ -361,6 +361,7 @@ func (m *GunnyRoomManager) deleteSoleHostWaitingRooms(st *state.AppState, h stri
 	deleteSoleHostWaitingManagedRooms(st, &m.roomIndex, h)
 }
 func (m *GunnyRoomManager) sweepExpiredWithState(st *state.AppState, now time.Time) {
+	m.skipExpiredTurns(st, now)
 	sweepManagedRooms(st, &m.roomIndex, now)
 }
 

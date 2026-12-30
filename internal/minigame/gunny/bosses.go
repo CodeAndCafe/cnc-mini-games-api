@@ -250,6 +250,7 @@ func applyDirectBossDamage(g *GameState, boss *ActorState, target *ActorState, r
 }
 
 // fireBossProjectiles runs N wind-compensated aimed boss ballistic shots and returns ProjectileReplays.
+// Crystal Walls belong to the Boss, so shots from its own side pass through them.
 func fireBossProjectiles(
 	g *GameState,
 	bossIdx int,
@@ -289,7 +290,6 @@ func fireBossProjectiles(
 		Ball:             ball,
 		Terrain:          g.Terrain,
 		Actors:           g.Actors,
-		CrystalWalls:     g.CrystalWalls,
 		PreferHighArc:    preferHighArc,
 	})
 	boss.Facing = sol.Facing
@@ -306,30 +306,26 @@ func fireBossProjectiles(
 		pwr := math.Max(12, math.Min(100, float64(sol.Power)+scatterP))
 		ang := math.Max(15, math.Min(78, float64(sol.Angle)+scatterA))
 		sim := SimulateProjectile(ProjectileSimInput{
-			StartX:       float64(boss.X + boss.Facing*36),
-			StartY:       float64(boss.Y - boss.HitboxH/2),
-			AngleDeg:     ang,
-			Facing:       boss.Facing,
-			Power:        pwr,
-			MapID:        g.MapID,
-			Wind:         float64(g.WindTenths) / 10.0,
-			Ball:         ball,
-			ShooterID:    boss.ID,
-			ShooterTeam:  boss.Team,
-			Terrain:      g.Terrain,
-			Actors:       g.Actors,
-			CrystalWalls: g.CrystalWalls,
+			StartX:      float64(boss.X + boss.Facing*36),
+			StartY:      float64(boss.Y - boss.HitboxH/2),
+			AngleDeg:    ang,
+			Facing:      boss.Facing,
+			Power:       pwr,
+			MapID:       g.MapID,
+			Wind:        float64(g.WindTenths) / 10.0,
+			Ball:        ball,
+			ShooterID:   boss.ID,
+			ShooterTeam: boss.Team,
+			Terrain:     g.Terrain,
+			Actors:      g.Actors,
 		})
 
 		dug := false
 		hitMap := make(map[string]*HitResult)
-		if sim.HitType == "wall" && sim.HitWallID != "" {
-			damageCrystalWall(g, sim.HitWallID, 180)
-		}
 		if sim.HitType != "out_of_bounds" {
 			ix := int(math.Round(sim.ImpactX))
 			iy := int(math.Round(sim.ImpactY))
-			if !isFrost && craterR > 0 && sim.HitType != "wall" {
+			if !isFrost && craterR > 0 {
 				noHoleBlocked := false
 				for k := range g.Actors {
 					a := &g.Actors[k]
@@ -425,7 +421,7 @@ func ExecuteBossTurn(g *GameState, bossIdx int) {
 	players := livingTeamPlayers(g, 1)
 	if len(players) == 0 {
 		g.LastShotReplay = replay
-		boss.Delay += effectiveBossDelay(g, spec, boss)
+		scheduleBossNextTurn(g, spec, boss)
 		return
 	}
 
@@ -474,7 +470,7 @@ func ExecuteBossTurn(g *GameState, bossIdx int) {
 			fmt.Sprintf("%s vung đòn cận chiến trừng phạt (-%d HP)!", boss.DisplayName, slamDmg),
 			fmt.Sprintf("%s unleashed a proximity punish slam (-%d HP)!", boss.DisplayName, slamDmg))
 		g.LastShotReplay = replay
-		boss.Delay += effectiveBossDelay(g, spec, boss)
+		scheduleBossNextTurn(g, spec, boss)
 		return
 	}
 
@@ -500,7 +496,7 @@ func ExecuteBossTurn(g *GameState, bossIdx int) {
 	if !wasRageCheck {
 		boss.BossPhaseTurn++
 	}
-	boss.Delay += effectiveBossDelay(g, spec, boss)
+	scheduleBossNextTurn(g, spec, boss)
 	g.LastShotReplay = replay
 }
 

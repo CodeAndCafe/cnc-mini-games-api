@@ -292,7 +292,7 @@ func TestAllSixteenItemsStatusEffectsPierceAndSkip(t *testing.T) {
 		t.Fatalf("IgnoreArmor did not penetrate DR1/DR2: normal=%d pierce=%d", normalDmg, pierceDmg)
 	}
 
-	// 2. Vane, Hide, NoHole, Heal, Combat props, Skip (+100 delay, +40 Dander)
+	// 2. Vane, Hide, NoHole, Heal, Combat props, Skip (full turn delay, +20 Dander)
 	g := makeTest1v1Game(t, MapGulu, WeaponLuudan, WeaponLuudan, 2026)
 	g.ActiveActorID = "p1"
 	p1 := &g.Actors[0]
@@ -318,14 +318,14 @@ func TestAllSixteenItemsStatusEffectsPierceAndSkip(t *testing.T) {
 		t.Fatalf("unexpected TurnMods after combo: %+v", g.TurnMods)
 	}
 
-	// Verify Skip grants +40 Dander and +100 Delay.
+	// Verify Skip grants +20 Dander (turn cost is covered in turn_rules_test.go).
 	delayBefore := p1.Delay
 	danderBefore := p1.Dander
 	if err := g.ApplyAction("p1", ActionPayload{Type: ActionSkip}); err != nil {
 		t.Fatalf("skip failed: %v", err)
 	}
-	if p1.Dander != danderBefore+40 {
-		t.Fatalf("skip dander = %d, want %d", p1.Dander, danderBefore+40)
+	if p1.Dander != danderBefore+20 {
+		t.Fatalf("skip dander = %d, want %d", p1.Dander, danderBefore+20)
 	}
 	if p1.Delay < delayBefore { // delay may be reduced by minDelay subtraction
 		t.Logf("delay after CTB normalization: %d", p1.Delay)

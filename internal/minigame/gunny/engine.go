@@ -353,18 +353,19 @@ func (g *GameState) applyMove(actorIdx int, act ActionPayload) error {
 func (g *GameState) applySkip(actorIdx int) error {
 	actor := &g.Actors[actorIdx]
 	g.LastShotReplay = nil
-	actor.Delay += 100
-	dGain := 40
+	// A skipped turn costs a full turn, otherwise the skipper would simply act again.
+	actor.Delay += CalcBaseDelay(actor.Agility, actor.Attack) + g.TurnMods.ItemDelayAdded
+	dGain := 20
 	if g.HasMutator(MutatorOverchargeDander) {
-		dGain = 80
+		dGain = 40
 	}
 	actor.Dander = minInt(MaxDander, actor.Dander+dGain)
 	if g.Mode == ModeBossRaid && g.PvEMode == PvEModeTimedRaid && actor.Team == 1 && actor.Kind == ActorKindPlayer {
 		g.RaidTurnsUsed++
 	}
 	g.pushEvent("info", actor.ID,
-		fmt.Sprintf("%s bỏ lượt (+40 Nộ, +100 Delay)", actor.DisplayName),
-		fmt.Sprintf("%s skipped turn (+40 Dander, +100 Delay)", actor.DisplayName))
+		fmt.Sprintf("%s bỏ lượt (+%d Nộ)", actor.DisplayName, dGain),
+		fmt.Sprintf("%s skipped turn (+%d Dander)", actor.DisplayName, dGain))
 	g.advanceTurn()
 	return nil
 }
