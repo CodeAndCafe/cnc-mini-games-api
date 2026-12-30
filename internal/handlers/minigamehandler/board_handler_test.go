@@ -281,3 +281,268 @@ func TestBoardSuiteAllFourGamesRESTSSEAIAndLeaderboards(t *testing.T) {
 		t.Fatalf("expected >=2 merged board games (chess + go) on claim, got %d %+v", clRec.Code, clResp)
 	}
 }
+
+func TestBoardStepAIActuallyAdvancesAllFourGames(t *testing.T) {
+	st := newTestState(t)
+	mux := newTestMux(st)
+	_, p1JWT := signUserJWT(t, st, "ai_regression_user")
+	p1Hdrs := map[string]string{"Authorization": "Bearer " + p1JWT}
+
+	// 1. Domino Solo AI (2P draw, 2P block, 4P draw): every bot /step-ai mutates state, draws shrink boneyard,
+	//    round completes cleanly, /step-ai does NOT auto-skip round_end, and human next_round advances to round 2!
+	dominoCases := []struct {
+		name        string
+		maxPlayers  int
+		dominoMode  string
+		targetScore int
+	}{
+		{"2P_draw_multi_round", 2, "draw", 100},
+		{"2P_block_single", 2, "block", 1},
+		{"4P_draw_multi_round", 4, "draw", 100},
+	}
+	for _, tc := range dominoCases {
+		t.Run("domino_"+tc.name, func(t *testing.T) {
+			cRec := doJSON(t, mux, http.MethodPost, "/api/minigames/domino/rooms", map[string]any{
+				"isSoloAi": true, "maxPlayers": tc.maxPlayers, "dominoMode": tc.dominoMode,
+				"mode": tc.dominoMode, "targetScore": tc.targetScore, "aiDifficulty": "medium",
+			}, p1Hdrs)
+			if cRec.Code != http.StatusCreated {
+				t.Fatalf("create domino solo %s = %d %s", tc.name, cRec.Code, cRec.Body.String())
+			}
+
+			type dominoStateWire struct {
+				Phase         string `json:"phase"`
+				RoundNumber   int    `json:"roundNumber"`
+				TurnSeat      int    `json:"turnSeat"`
+				BoneyardCount int    `json:"boneyardCount"`
+				Chain         []any  `json:"chain"`
+				CanDraw       bool   `json:"canDraw"`
+				CanPass       bool   `json:"canPass"`
+				LegalPlays    []struct {
+					TileID string `json:"tileId"`
+					Side   string `json:"side"`
+				} `json:"legalPlays"`
+				Hands []struct {
+					SeatIndex int `json:"seatIndex"`
+					Count     int `json:"count"`
+				} `json:"hands"`
+				LastAction *struct {
+					SeatIndex int    `json:"seatIndex"`
+					Type      string `json:"type"`
+				} `json:"lastAction"`
+			}
+			type dominoEnvWire struct {
+				Room struct {
+					ID      string               `json:"id"`
+					Status  string               `json:"status"`
+					Version int64                `json:"version"`
+					Players []BoardRoomPlayerDTO `json:"players"`
+					State   dominoStateWire      `json:"state"`
+				} `json:"room"`
+			}
+
+			var env dominoEnvWire
+			if err := json.Unmarshal(cRec.Body.Bytes(), &env); err != nil {
+				t.Fatalf("decode domino create: %v", err)
+			}
+			rid := env.Room.ID
+			botSteps := 0
+			roundEnded := false
+
+			for iter := 0; iter < 160; iter++ {
+				if env.Room.Status == "finished" || env.Room.State.Phase == "match_end" {
+					roundEnded = true
+					break
+				}
+				if env.Room.State.Phase == "round_end" {
+					roundEnded = true
+					// Confirm /step-ai does NOT auto-skip round_end while human is seated!
+					verBefore := env.Room.Version
+					stepHold := doJSON(t, mux, http.MethodPost, "/api/minigames/domino/rooms/"+rid+"/step-ai", map[string]any{}, p1Hdrs)
+					if stepHold.Code != http.StatusOK {
+						t.Fatalf("domino round_end step-ai = %d %s", stepHold.Code, stepHold.Body.String())
+					}
+					var holdEnv dominoEnvWire
+					_ = json.Unmarshal(stepHold.Body.Bytes(), &holdEnv)
+					if holdEnv.Room.State.Phase != "round_end" || holdEnv.Room.Version != verBefore {
+						t.Fatalf("expected /step-ai to preserve round_end (ver=%d), got phase=%s ver=%d", verBefore, holdEnv.Room.State.Phase, holdEnv.Room.Version)
+					}
+					// Human triggers next_round -> round 2 begins cleanly!
+					nextRec := doJSON(t, mux, http.MethodPost, "/api/minigames/domino/rooms/"+rid+"/action", map[string]any{
+						"type": "next_round",
+					}, p1Hdrs)
+					if nextRec.Code != http.StatusOK {
+						t.Fatalf("domino human next_round = %d %s", nextRec.Code, nextRec.Body.String())
+					}
+					var nextEnv dominoEnvWire
+					_ = json.Unmarshal(nextRec.Body.Bytes(), &nextEnv)
+					if nextEnv.Room.State.Phase != "playing" || nextEnv.Room.State.RoundNumber != 2 {
+						t.Fatalf("expected round 2 playing after next_round, got phase=%s round=%d", nextEnv.Room.State.Phase, nextEnv.Room.State.RoundNumber)
+					}
+					break
+				}
+
+				turn := env.Room.State.TurnSeat
+				if env.Room.Players[turn].IsBot {
+					beforeChain := len(env.Room.State.Chain)
+					beforeYard := env.Room.State.BoneyardCount
+					beforeTurn := env.Room.State.TurnSeat
+					beforeBotHand := env.Room.State.Hands[turn].Count
+
+					sRec := doJSON(t, mux, http.MethodPost, "/api/minigames/domino/rooms/"+rid+"/step-ai", map[string]any{}, p1Hdrs)
+					if sRec.Code != http.StatusOK {
+						t.Fatalf("domino step-ai iter %d = %d %s", iter, sRec.Code, sRec.Body.String())
+					}
+					var after dominoEnvWire
+					_ = json.Unmarshal(sRec.Body.Bytes(), &after)
+					if after.Room.State.LastAction == nil {
+						t.Fatalf("domino step-ai iter %d left lastAction nil (no-op!)", iter)
+					}
+					if after.Room.State.LastAction.Type == "draw" {
+						if after.Room.State.BoneyardCount != beforeYard-1 || after.Room.State.Hands[turn].Count != beforeBotHand+1 {
+							t.Fatalf("domino bot draw did not update boneyard/hand: yard %d->%d hand %d->%d",
+								beforeYard, after.Room.State.BoneyardCount, beforeBotHand, after.Room.State.Hands[turn].Count)
+						}
+					} else if len(after.Room.State.Chain) == beforeChain && after.Room.State.TurnSeat == beforeTurn && after.Room.State.Phase == "playing" {
+						t.Fatalf("domino step-ai iter %d was a no-op! beforeTurn=%d after=%+v", iter, beforeTurn, after.Room.State)
+					}
+					env = after
+					botSteps++
+				} else {
+					var actBody map[string]any
+					if len(env.Room.State.LegalPlays) > 0 {
+						lp := env.Room.State.LegalPlays[0]
+						actBody = map[string]any{"type": "play", "payload": map[string]any{"tileId": lp.TileID, "side": lp.Side}}
+					} else if env.Room.State.CanDraw {
+						actBody = map[string]any{"type": "draw"}
+					} else {
+						actBody = map[string]any{"type": "pass"}
+					}
+					aRec := doJSON(t, mux, http.MethodPost, "/api/minigames/domino/rooms/"+rid+"/action", actBody, p1Hdrs)
+					if aRec.Code != http.StatusOK {
+						t.Fatalf("domino human action %v = %d %s", actBody, aRec.Code, aRec.Body.String())
+					}
+					_ = json.Unmarshal(aRec.Body.Bytes(), &env)
+				}
+			}
+			if botSteps == 0 || !roundEnded {
+				t.Fatalf("domino %s failed to complete round with active bot: botSteps=%d roundEnded=%v phase=%s", tc.name, botSteps, roundEnded, env.Room.State.Phase)
+			}
+		})
+	}
+
+	// 2. Go (Weiqi) Solo AI 9x9: human places (2,2) -> /step-ai actually places White stone (moves 1->2),
+	//    then double-pass enters scoring and /step-ai lets Bot confirm_score -> human confirm_score finishes match!
+	{
+		cRec := doJSON(t, mux, http.MethodPost, "/api/minigames/go/rooms", map[string]any{
+			"isSoloAi": true, "mode": "go_9", "boardSize": 9, "aiDifficulty": "easy",
+		}, p1Hdrs)
+		if cRec.Code != http.StatusCreated {
+			t.Fatalf("create go solo = %d %s", cRec.Code, cRec.Body.String())
+		}
+		type goEnvWire struct {
+			Room struct {
+				ID     string `json:"id"`
+				Status string `json:"status"`
+				State  struct {
+					Phase            string  `json:"phase"`
+					Board            [][]int `json:"board"`
+					Moves            []any   `json:"moves"`
+					ScoreConfirmedBy struct {
+						Black bool `json:"black"`
+						White bool `json:"white"`
+					} `json:"scoreConfirmedBy"`
+				} `json:"state"`
+			} `json:"room"`
+		}
+		var env goEnvWire
+		_ = json.Unmarshal(cRec.Body.Bytes(), &env)
+		rid := env.Room.ID
+
+		if r := doJSON(t, mux, http.MethodPost, "/api/minigames/go/rooms/"+rid+"/action", map[string]any{
+			"type": "place", "payload": map[string]any{"row": 2, "col": 2},
+		}, p1Hdrs); r.Code != http.StatusOK {
+			t.Fatalf("go solo place = %d %s", r.Code, r.Body.String())
+		}
+		stepRec := doJSON(t, mux, http.MethodPost, "/api/minigames/go/rooms/"+rid+"/step-ai", map[string]any{}, p1Hdrs)
+		if stepRec.Code != http.StatusOK {
+			t.Fatalf("go solo step-ai = %d %s", stepRec.Code, stepRec.Body.String())
+		}
+		_ = json.Unmarshal(stepRec.Body.Bytes(), &env)
+		whiteStones := 0
+		for _, row := range env.Room.State.Board {
+			for _, cell := range row {
+				if cell == 2 {
+					whiteStones++
+				}
+			}
+		}
+		if len(env.Room.State.Moves) != 2 || whiteStones != 1 {
+			t.Fatalf("expected Go AI to place 1 White stone (moves=2), got moves=%d whiteStones=%d", len(env.Room.State.Moves), whiteStones)
+		}
+
+		// Force scoring phase via double pass on the engine, then confirm Bot confirms via /step-ai + Human confirms -> finished!
+		mgr := boardManagerForState(st, boardgame.GameGo)
+		rm := mgr.getRoom(rid)
+		rm.mu.Lock()
+		_ = rm.Engine.ApplyAction(boardgame.ActionInput{SeatIndex: 0, ActorID: rm.Players[0].ID, Type: "pass"})
+		_ = rm.Engine.ApplyAction(boardgame.ActionInput{SeatIndex: 1, ActorID: rm.Players[1].ID, Type: "pass"})
+		rm.mu.Unlock()
+
+		botConfRec := doJSON(t, mux, http.MethodPost, "/api/minigames/go/rooms/"+rid+"/step-ai", map[string]any{}, p1Hdrs)
+		if botConfRec.Code != http.StatusOK {
+			t.Fatalf("go scoring step-ai = %d %s", botConfRec.Code, botConfRec.Body.String())
+		}
+		var confEnv goEnvWire
+		_ = json.Unmarshal(botConfRec.Body.Bytes(), &confEnv)
+		if confEnv.Room.State.Phase != "scoring" || !confEnv.Room.State.ScoreConfirmedBy.White {
+			t.Fatalf("expected White Bot to confirm score via /step-ai, got phase=%s confirmed=%+v", confEnv.Room.State.Phase, confEnv.Room.State.ScoreConfirmedBy)
+		}
+		finRec := doJSON(t, mux, http.MethodPost, "/api/minigames/go/rooms/"+rid+"/action", map[string]any{"type": "confirm_score"}, p1Hdrs)
+		if finRec.Code != http.StatusOK {
+			t.Fatalf("go human confirm_score = %d %s", finRec.Code, finRec.Body.String())
+		}
+		_ = json.Unmarshal(finRec.Body.Bytes(), &confEnv)
+		if confEnv.Room.Status != "finished" || confEnv.Room.State.Phase != "finished" {
+			t.Fatalf("expected finished Go match after bot+human confirm, got status=%s phase=%s", confEnv.Room.Status, confEnv.Room.State.Phase)
+		}
+	}
+
+	// 3. Chess & Xiangqi Solo AI: verify /step-ai actually increases moves from 1 -> 2!
+	for _, tc := range []struct {
+		slug    string
+		payload map[string]any
+	}{
+		{"chess", map[string]any{"from": "e2", "to": "e4"}},
+		{"xiangqi", map[string]any{"fromRow": 7, "fromCol": 1, "toRow": 7, "toCol": 4}},
+	} {
+		cRec := doJSON(t, mux, http.MethodPost, "/api/minigames/"+tc.slug+"/rooms", map[string]any{
+			"isSoloAi": true, "mode": "rapid", "aiDifficulty": "easy",
+		}, p1Hdrs)
+		if cRec.Code != http.StatusCreated {
+			t.Fatalf("create %s solo = %d %s", tc.slug, cRec.Code, cRec.Body.String())
+		}
+		var cEnv boardRoomEnvelopeResponse
+		_ = json.Unmarshal(cRec.Body.Bytes(), &cEnv)
+		if r := doJSON(t, mux, http.MethodPost, "/api/minigames/"+tc.slug+"/rooms/"+cEnv.Room.ID+"/action", map[string]any{
+			"type": "move", "payload": tc.payload,
+		}, p1Hdrs); r.Code != http.StatusOK {
+			t.Fatalf("%s human move = %d %s", tc.slug, r.Code, r.Body.String())
+		}
+		sRec := doJSON(t, mux, http.MethodPost, "/api/minigames/"+tc.slug+"/rooms/"+cEnv.Room.ID+"/step-ai", map[string]any{}, p1Hdrs)
+		if sRec.Code != http.StatusOK {
+			t.Fatalf("%s step-ai = %d %s", tc.slug, sRec.Code, sRec.Body.String())
+		}
+		var after struct {
+			Room struct {
+				State struct {
+					Moves []any `json:"moves"`
+				} `json:"state"`
+			} `json:"room"`
+		}
+		_ = json.Unmarshal(sRec.Body.Bytes(), &after)
+		if len(after.Room.State.Moves) != 2 {
+			t.Fatalf("%s expected moves=2 after human+step-ai, got %d", tc.slug, len(after.Room.State.Moves))
+		}
+	}
+}

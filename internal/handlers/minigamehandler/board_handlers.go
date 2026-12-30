@@ -9,6 +9,8 @@ import (
 
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/apperr"
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/minigame/boardgame"
+	"github.com/CodeAndCafe/cnc-mini-games-api/internal/minigame/domino"
+	"github.com/CodeAndCafe/cnc-mini-games-api/internal/minigame/weiqi"
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/models/base"
 	mgmodel "github.com/CodeAndCafe/cnc-mini-games-api/internal/models/minigame"
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/state"
@@ -792,6 +794,57 @@ func stepBoardAI(w http.ResponseWriter, r *http.Request, st *state.AppState, slu
 		apperr.SetCacheControl(w, apperr.CacheControlPrivateNoStore)
 		apperr.WriteExpressJSON(w, http.StatusOK, boardRoomEnvelopeResponse{Room: snap})
 		return
+	}
+
+	// Domino: do not auto-skip round_end while a human is seated so they can review the round scorecard.
+	if slug == boardgame.GameDomino {
+		if ds, ok := rm.Engine.SnapshotForViewer(-1).(domino.Snapshot); ok && ds.Phase == domino.PhaseRoundEnd && len(rm.humanIDsLocked()) > 0 {
+			snap := rm.snapshotLocked(callerID)
+			rm.mu.Unlock()
+			apperr.SetCacheControl(w, apperr.CacheControlPrivateNoStore)
+			apperr.WriteExpressJSON(w, http.StatusOK, boardRoomEnvelopeResponse{Room: snap})
+			return
+		}
+	}
+
+	// Weiqi (Go): during scoring phase, let any unconfirmed bot seat confirm score cleanly via /step-ai.
+	if slug == boardgame.GameGo {
+		if ws, ok := rm.Engine.SnapshotForViewer(-1).(weiqi.Snapshot); ok && ws.Phase == weiqi.PhaseScoring {
+			botSeat := -1
+			if len(rm.Players) > 0 && rm.Players[0].IsBot && !ws.ScoreConfirmedBy.Black {
+				botSeat = 0
+			} else if len(rm.Players) > 1 && rm.Players[1].IsBot && !ws.ScoreConfirmedBy.White {
+				botSeat = 1
+			}
+			if botSeat < 0 {
+				snap := rm.snapshotLocked(callerID)
+				rm.mu.Unlock()
+				apperr.SetCacheControl(w, apperr.CacheControlPrivateNoStore)
+				apperr.WriteExpressJSON(w, http.StatusOK, boardRoomEnvelopeResponse{Room: snap})
+				return
+			}
+			if err := rm.Engine.ApplyAction(boardgame.ActionInput{
+				SeatIndex: botSeat,
+				ActorID:   rm.Players[botSeat].ID,
+				Type:      "confirm_score",
+				Payload:   map[string]any{},
+			}); err != nil {
+				rm.mu.Unlock()
+				apperr.StatusMessage(http.StatusConflict, err.Error()).WriteResponse(w)
+				return
+			}
+			rm.LastClockTickAt = now
+			if rm.Engine.IsFinished() {
+				persistCompletedBoardMatchIfNeeded(r.Context(), st, mgr, rm)
+			}
+			rm.bumpVersionAndTouchLocked(now)
+			snap := rm.snapshotLocked(callerID)
+			rm.mu.Unlock()
+			publishMinigameWakeup(st, rm.ID, snap.Version, "room_snapshot", "")
+			apperr.SetCacheControl(w, apperr.CacheControlPrivateNoStore)
+			apperr.WriteExpressJSON(w, http.StatusOK, boardRoomEnvelopeResponse{Room: snap})
+			return
+		}
 	}
 
 	turnSeat := rm.Engine.CurrentTurnSeat()

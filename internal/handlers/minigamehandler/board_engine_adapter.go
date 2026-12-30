@@ -232,6 +232,9 @@ func (a *dominoEngineAdapter) StepAI(diff boardgame.AIDifficulty) (boardgame.Act
 	if err != nil {
 		return boardgame.ActionInput{}, err
 	}
+	if err := a.eng.ApplyAction(act); err != nil {
+		return boardgame.ActionInput{}, err
+	}
 	return boardgame.ActionInput{
 		SeatIndex: act.SeatIndex,
 		ActorID:   act.ActorID,
@@ -274,6 +277,9 @@ func (a *weiqiEngineAdapter) ApplyAction(in boardgame.ActionInput) error {
 func (a *weiqiEngineAdapter) StepAI(diff boardgame.AIDifficulty) (boardgame.ActionInput, error) {
 	act, err := a.eng.StepAI(weiqi.AIDifficulty(diff))
 	if err != nil {
+		return boardgame.ActionInput{}, err
+	}
+	if err := a.eng.ApplyAction(act); err != nil {
 		return boardgame.ActionInput{}, err
 	}
 	return boardgame.ActionInput{
