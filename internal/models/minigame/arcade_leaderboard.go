@@ -21,8 +21,11 @@ const (
 	DefaultArcadeInitialELO      = 1200
 )
 
-// AllArcadeGames defines the canonical ordering of all 8 supported mini-games.
-var AllArcadeGames = []string{"monopoly", "gunny", "uno", "kittens", "bomber", "ludo", "baucua", "skygarden"}
+// AllArcadeGames defines the canonical ordering of all 12 supported mini-games.
+var AllArcadeGames = []string{
+	"monopoly", "gunny", "uno", "kittens", "bomber", "ludo", "baucua", "skygarden",
+	"chess", "xiangqi", "domino", "go",
+}
 
 // ArcadeGameRow carries one player's single-game aggregate snapshot from DB or in-memory stores.
 type ArcadeGameRow struct {
@@ -111,7 +114,7 @@ func (q ArcadeLeaderboardQuery) Normalize() ArcadeLeaderboardQuery {
 		q.Sort = "arcade_power"
 	}
 	switch strings.ToLower(strings.TrimSpace(q.Game)) {
-	case "monopoly", "gunny", "uno", "kittens", "bomber", "ludo", "baucua", "skygarden":
+	case "monopoly", "gunny", "uno", "kittens", "bomber", "ludo", "baucua", "skygarden", "chess", "xiangqi", "domino", "go":
 		q.Game = strings.ToLower(strings.TrimSpace(q.Game))
 	default:
 		q.Game = "all"
@@ -619,8 +622,13 @@ func FetchAllArcadeGameRows(ctx context.Context, q base.DBTX, filter string) ([]
 		SELECT 'skygarden' AS game, player_type, player_id, display_name, username, avatar_url, avatar_seed,
 		       elo_rating, GREATEST(peak_elo, elo_rating), games_played, wins, losses, best_streak, best_prosperity, last_played_at
 		FROM minigame_skygarden_leaderboard
+		WHERE games_played > 0%s
+		UNION ALL
+		SELECT game_type AS game, player_type, player_id, display_name, username, avatar_url, avatar_seed,
+		       elo_rating, GREATEST(peak_elo, elo_rating), games_played, wins, losses, best_streak, best_score, last_played_at
+		FROM minigame_board_stats
 		WHERE games_played > 0%s`,
-		typeFilter, typeFilter, typeFilter, typeFilter, typeFilter, typeFilter, typeFilter, typeFilter,
+		typeFilter, typeFilter, typeFilter, typeFilter, typeFilter, typeFilter, typeFilter, typeFilter, typeFilter,
 	)
 
 	rows, err := q.Query(ctx, sql)

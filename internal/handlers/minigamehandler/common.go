@@ -105,6 +105,10 @@ func bumpAllLeaderboardVersions(ctx context.Context, st *state.AppState) {
 	redisclient.BumpVersion(ctx, st.Redis, redisclient.KeyMinigameLudoLeaderboardVersion)
 	redisclient.BumpVersion(ctx, st.Redis, redisclient.KeyMinigameBauCuaLeaderboardVersion)
 	redisclient.BumpVersion(ctx, st.Redis, redisclient.KeyMinigameSkyGardenLeaderboardVersion)
+	redisclient.BumpVersion(ctx, st.Redis, redisclient.KeyMinigameChessLeaderboardVersion)
+	redisclient.BumpVersion(ctx, st.Redis, redisclient.KeyMinigameXiangqiLeaderboardVersion)
+	redisclient.BumpVersion(ctx, st.Redis, redisclient.KeyMinigameDominoLeaderboardVersion)
+	redisclient.BumpVersion(ctx, st.Redis, redisclient.KeyMinigameGoLeaderboardVersion)
 	redisclient.BumpVersion(ctx, st.Redis, redisclient.KeyMinigameGlobalLeaderboardVersion)
 }
 

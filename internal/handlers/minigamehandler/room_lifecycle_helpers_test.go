@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/minigame/baucua"
+	"github.com/CodeAndCafe/cnc-mini-games-api/internal/minigame/boardgame"
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/minigame/bomber"
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/minigame/gunny"
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/minigame/kittens"
@@ -81,6 +82,34 @@ var allFourGames = []gameTestSpec{
 		name:             "skygarden",
 		basePath:         "/api/minigames/skygarden/rooms",
 		createWaitingReq: map[string]any{"mode": "harvest_festival", "maxPlayers": 2, "botFill": false},
+		joinReq:          map[string]any{},
+		startReq:         map[string]any{},
+	},
+	{
+		name:             "chess",
+		basePath:         "/api/minigames/chess/rooms",
+		createWaitingReq: map[string]any{"mode": "rapid", "maxPlayers": 2},
+		joinReq:          map[string]any{},
+		startReq:         map[string]any{},
+	},
+	{
+		name:             "xiangqi",
+		basePath:         "/api/minigames/xiangqi/rooms",
+		createWaitingReq: map[string]any{"mode": "rapid", "maxPlayers": 2},
+		joinReq:          map[string]any{},
+		startReq:         map[string]any{},
+	},
+	{
+		name:             "domino",
+		basePath:         "/api/minigames/domino/rooms",
+		createWaitingReq: map[string]any{"mode": "draw", "maxPlayers": 2},
+		joinReq:          map[string]any{},
+		startReq:         map[string]any{},
+	},
+	{
+		name:             "go",
+		basePath:         "/api/minigames/go/rooms",
+		createWaitingReq: map[string]any{"mode": "go_9", "maxPlayers": 2},
 		joinReq:          map[string]any{},
 		startReq:         map[string]any{},
 	},
@@ -299,6 +328,14 @@ func forceFinishRoomForGame(st *state.AppState, gameName, roomID string) {
 		rm.mu.Lock()
 		rm.Game.Finish("time_up", time.Now().Unix())
 		persistCompletedSkyGardenMatchIfNeeded(ctx, st, mgr, rm)
+		rm.mu.Unlock()
+	case "chess", "xiangqi", "domino", "go":
+		slug := boardgame.GameSlug(gameName)
+		mgr := boardManagerForState(st, slug)
+		rm := mgr.getRoom(roomID)
+		rm.mu.Lock()
+		_ = rm.Engine.ForceResign(1)
+		persistCompletedBoardMatchIfNeeded(ctx, st, mgr, rm)
 		rm.mu.Unlock()
 	}
 }

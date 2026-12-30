@@ -268,6 +268,8 @@ func collectMemArcadeGameRows(st *state.AppState) []mgmodel.ArcadeGameRow {
 	}
 	skyMgr.memMu.RUnlock()
 
+	rows = append(rows, collectMemBoardArcadeRows(st)...)
+
 	return rows
 }
 

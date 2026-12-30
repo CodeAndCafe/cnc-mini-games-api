@@ -191,6 +191,9 @@ func UpdateGuestDisplayName(ctx context.Context, q base.DBTX, guestID uuid.UUID,
 		if err := renameSkyGardenGuestInTx(ctx, runner, guestID, cleanName); err != nil {
 			return apperr.FromError(err)
 		}
+		if err := renameBoardGuestInTx(ctx, runner, guestID, cleanName); err != nil {
+			return apperr.FromError(err)
+		}
 		return nil
 	}
 
@@ -544,6 +547,12 @@ func ClaimGuestProfileToUser(
 		return 0, apperr.FromError(err)
 	}
 	mergedGames += skyGardenMerged
+
+	boardMerged, err := claimBoardGuestInTx(ctx, tx, guestID, userID, username, displayName, avatarURL)
+	if err != nil {
+		return 0, apperr.FromError(err)
+	}
+	mergedGames += boardMerged
 
 	if err := tx.Commit(ctx); err != nil {
 		return 0, apperr.FromError(err)

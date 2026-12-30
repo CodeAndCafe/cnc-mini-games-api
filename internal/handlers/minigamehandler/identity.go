@@ -356,6 +356,7 @@ func createOrResumeGuestSession(w http.ResponseWriter, r *http.Request, st *stat
 						ludoManagerForState(st).updateMemLudoGuestName(guestID, clean)
 						bauCuaManagerForState(st).updateMemBauCuaGuestName(guestID, clean)
 						skyGardenManagerForState(st).updateMemSkyGardenGuestName(guestID, clean)
+						updateAllBoardMemGuestNames(st, guestID, clean)
 					}
 				}
 				signed := setGuestCookie(w, st, doc.ID)
@@ -492,6 +493,7 @@ func patchGuestSession(w http.ResponseWriter, r *http.Request, st *state.AppStat
 		ludoManagerForState(st).updateMemLudoGuestName(guestID, cleanName)
 		bauCuaManagerForState(st).updateMemBauCuaGuestName(guestID, cleanName)
 		skyGardenManagerForState(st).updateMemSkyGardenGuestName(guestID, cleanName)
+		updateAllBoardMemGuestNames(st, guestID, cleanName)
 	}
 
 	signed := setGuestCookie(w, st, doc.ID)
@@ -568,6 +570,7 @@ func claimGuestSession(w http.ResponseWriter, r *http.Request, st *state.AppStat
 		mergedGames += ludoManagerForState(st).claimMemLudoGuestToUser(guestID, reg)
 		mergedGames += bauCuaManagerForState(st).claimMemBauCuaGuestToUser(guestID, reg)
 		mergedGames += skyGardenManagerForState(st).claimMemSkyGardenGuestToUser(guestID, reg)
+		mergedGames += claimAllBoardMemGuestToUser(st, guestID, reg)
 	}
 
 	clearGuestCookie(w, st)

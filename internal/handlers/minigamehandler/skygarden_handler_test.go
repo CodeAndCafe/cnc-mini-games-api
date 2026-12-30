@@ -346,8 +346,8 @@ func TestSkyGardenOnlineRoomLifecycleSoloLeaderboardAndGuestClaim(t *testing.T) 
 	profRec := doJSON(t, mux, http.MethodGet, "/api/minigames/profile/ranks", nil, p1Hdrs)
 	var prof mgmodel.ProfileRanksResponse
 	_ = json.Unmarshal(profRec.Body.Bytes(), &prof)
-	if len(prof.Games) != 8 || !prof.Games["skygarden"].Ranked || prof.Games["skygarden"].Matches != 2 {
-		t.Fatalf("unexpected 8-game profile ranks with skygarden: %+v", prof)
+	if len(prof.Games) != 12 || !prof.Games["skygarden"].Ranked || prof.Games["skygarden"].Matches != 2 {
+		t.Fatalf("unexpected 12-game profile ranks with skygarden: %+v", prof)
 	}
 
 	// 7. Guest rename + claim propagates cleanly to Sky Garden leaderboard

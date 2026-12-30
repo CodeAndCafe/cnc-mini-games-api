@@ -225,7 +225,44 @@ func TestBuildAppHandlerRegistersAllMinigameRoutesAndGroups(t *testing.T) {
 		{http.MethodGet, "/api/minigames/skygarden/leaderboard", "json_api_routes"},
 		{http.MethodGet, "/api/minigames/skygarden/history", "json_api_routes"},
 
-		// SSE routes (arcade lobby + all 8 games)
+		// Luxury 2027 Board Suite (chess, xiangqi, domino, go)
+		{http.MethodGet, "/api/minigames/chess/rooms", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/chess/rooms", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/chess/rooms/quick-join", "json_api_routes"},
+		{http.MethodGet, "/api/minigames/chess/rooms/ABC123", "json_api_routes"},
+		{http.MethodDelete, "/api/minigames/chess/rooms/ABC123", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/chess/rooms/ABC123/join", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/chess/rooms/ABC123/leave", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/chess/rooms/ABC123/config", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/chess/rooms/ABC123/ready", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/chess/rooms/ABC123/kick", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/chess/rooms/ABC123/start", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/chess/rooms/ABC123/action", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/chess/rooms/ABC123/step-ai", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/chess/rooms/ABC123/rematch", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/chess/solo/record", "json_api_routes"},
+		{http.MethodGet, "/api/minigames/chess/leaderboard", "json_api_routes"},
+		{http.MethodGet, "/api/minigames/chess/history", "json_api_routes"},
+
+		{http.MethodGet, "/api/minigames/xiangqi/rooms", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/xiangqi/rooms/quick-join", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/xiangqi/rooms/ABC123/action", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/xiangqi/solo/record", "json_api_routes"},
+		{http.MethodGet, "/api/minigames/xiangqi/leaderboard", "json_api_routes"},
+
+		{http.MethodGet, "/api/minigames/domino/rooms", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/domino/rooms/quick-join", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/domino/rooms/ABC123/action", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/domino/solo/record", "json_api_routes"},
+		{http.MethodGet, "/api/minigames/domino/leaderboard", "json_api_routes"},
+
+		{http.MethodGet, "/api/minigames/go/rooms", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/go/rooms/quick-join", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/go/rooms/ABC123/action", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/go/solo/record", "json_api_routes"},
+		{http.MethodGet, "/api/minigames/go/leaderboard", "json_api_routes"},
+
+		// SSE routes (arcade lobby + all 12 games)
 		{http.MethodGet, "/api/minigames/lobby/stream", "sse_routes"},
 		{http.MethodGet, "/api/minigames/monopoly/rooms/ABC123/stream", "sse_routes"},
 		{http.MethodGet, "/api/minigames/gunny/rooms/ABC123/stream", "sse_routes"},
@@ -235,6 +272,10 @@ func TestBuildAppHandlerRegistersAllMinigameRoutesAndGroups(t *testing.T) {
 		{http.MethodGet, "/api/minigames/ludo/rooms/ABC123/stream", "sse_routes"},
 		{http.MethodGet, "/api/minigames/baucua/rooms/ABC123/stream", "sse_routes"},
 		{http.MethodGet, "/api/minigames/skygarden/rooms/ABC123/stream", "sse_routes"},
+		{http.MethodGet, "/api/minigames/chess/rooms/ABC123/stream", "sse_routes"},
+		{http.MethodGet, "/api/minigames/xiangqi/rooms/ABC123/stream", "sse_routes"},
+		{http.MethodGet, "/api/minigames/domino/rooms/ABC123/stream", "sse_routes"},
+		{http.MethodGet, "/api/minigames/go/rooms/ABC123/stream", "sse_routes"},
 	}
 
 	for _, tc := range cases {

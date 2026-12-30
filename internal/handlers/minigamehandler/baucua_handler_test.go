@@ -160,12 +160,12 @@ func TestBauCuaOnlineRoomLifecycleRematchAndLeaderboard(t *testing.T) {
 		t.Fatalf("expected 400 for forged solo baucua record, got %d %s", soloForged.Code, soloForged.Body.String())
 	}
 
-	// 8. Global Hall of Fame & Profile Ranks include baucua among all 8 games
+	// 8. Global Hall of Fame & Profile Ranks include baucua among all 12 games
 	profRec := doJSON(t, mux, http.MethodGet, "/api/minigames/profile/ranks", nil, p1Hdrs)
 	var prof mgmodel.ProfileRanksResponse
 	_ = json.Unmarshal(profRec.Body.Bytes(), &prof)
-	if len(prof.Games) != 8 || !prof.Games["baucua"].Ranked || prof.Games["baucua"].Matches != 2 {
-		t.Fatalf("unexpected 8-game profile ranks with baucua: %+v", prof)
+	if len(prof.Games) != 12 || !prof.Games["baucua"].Ranked || prof.Games["baucua"].Matches != 2 {
+		t.Fatalf("unexpected 12-game profile ranks with baucua: %+v", prof)
 	}
 
 	// 9. Guest rename + claim propagates cleanly to Bau Cua

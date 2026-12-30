@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/apperr"
+	"github.com/CodeAndCafe/cnc-mini-games-api/internal/minigame/boardgame"
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/state"
 )
 
@@ -512,7 +513,7 @@ func handleDeleteManagedRoom[R managedRoom](
 	apperr.WriteExpressJSON(w, http.StatusOK, deleteRoomResponse{OK: true, RoomID: roomID.String()})
 }
 
-// sweepAllRooms runs presence reaping and hard TTL expiry across all 8 game stores.
+// sweepAllRooms runs presence reaping and hard TTL expiry across all 12 game stores.
 func sweepAllRooms(st *state.AppState, now time.Time) {
 	if st == nil {
 		return
@@ -525,4 +526,7 @@ func sweepAllRooms(st *state.AppState, now time.Time) {
 	ludoManagerForState(st).sweepExpiredWithState(st, now)
 	bauCuaManagerForState(st).sweepExpiredWithState(st, now)
 	skyGardenManagerForState(st).sweepExpiredWithState(st, now)
+	for _, slug := range boardgame.AllSlugs {
+		boardManagerForState(st, slug).sweepExpiredWithState(st, now)
+	}
 }

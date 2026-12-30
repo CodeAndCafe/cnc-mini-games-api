@@ -770,6 +770,14 @@ func TestLobbyUpgradeFilesZeroEmEnDashes(t *testing.T) {
 		"skygarden_rematch_handlers.go",
 		"skygarden_stats_handlers.go",
 		"skygarden_sse.go",
+		"board_dto.go",
+		"board_engine_adapter.go",
+		"board_room_presence_adapter.go",
+		"board_room_store.go",
+		"board_handlers.go",
+		"board_rematch_handlers.go",
+		"board_stats_handlers.go",
+		"board_sse.go",
 	}
 	for _, path := range files {
 		raw, err := os.ReadFile(path)

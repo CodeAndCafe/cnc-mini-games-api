@@ -105,6 +105,18 @@ const (
 	// KeyMinigameSkyGardenLeaderboardVersion tracks Vuon May (Sky Garden) leaderboard cache epoch.
 	KeyMinigameSkyGardenLeaderboardVersion = "cnc:v1:minigame:skygarden:lb:ver"
 
+	// KeyMinigameChessLeaderboardVersion tracks Chess leaderboard cache epoch.
+	KeyMinigameChessLeaderboardVersion = "cnc:v1:minigame:chess:lb:ver"
+
+	// KeyMinigameXiangqiLeaderboardVersion tracks Xiangqi leaderboard cache epoch.
+	KeyMinigameXiangqiLeaderboardVersion = "cnc:v1:minigame:xiangqi:lb:ver"
+
+	// KeyMinigameDominoLeaderboardVersion tracks Domino leaderboard cache epoch.
+	KeyMinigameDominoLeaderboardVersion = "cnc:v1:minigame:domino:lb:ver"
+
+	// KeyMinigameGoLeaderboardVersion tracks Go (Weiqi) leaderboard cache epoch.
+	KeyMinigameGoLeaderboardVersion = "cnc:v1:minigame:go:lb:ver"
+
 	// KeyMinigameGlobalLeaderboardVersion tracks the unified Arcade Hall of Fame cache epoch.
 	KeyMinigameGlobalLeaderboardVersion = "cnc:v1:minigame:global:lb:ver"
 )
@@ -252,6 +264,28 @@ func KeyMinigameBauCuaLeaderboard(ver uint64, querySignature string) string {
 // KeyMinigameSkyGardenLeaderboard builds the versioned cache key for Vuon May leaderboard queries.
 func KeyMinigameSkyGardenLeaderboard(ver uint64, querySignature string) string {
 	return fmt.Sprintf("cnc:v1:minigame:skygarden:lb:v%d:%s", ver, hashSegment(querySignature))
+}
+
+// KeyMinigameBoardLeaderboardVersion returns the cache epoch key for one of the 4 board games.
+func KeyMinigameBoardLeaderboardVersion(game string) string {
+	switch strings.ToLower(strings.TrimSpace(game)) {
+	case "chess":
+		return KeyMinigameChessLeaderboardVersion
+	case "xiangqi":
+		return KeyMinigameXiangqiLeaderboardVersion
+	case "domino":
+		return KeyMinigameDominoLeaderboardVersion
+	case "go":
+		return KeyMinigameGoLeaderboardVersion
+	default:
+		return KeyMinigameGlobalLeaderboardVersion
+	}
+}
+
+// KeyMinigameBoardLeaderboard builds the versioned cache key for any board game leaderboard query.
+func KeyMinigameBoardLeaderboard(game string, ver uint64, querySignature string) string {
+	clean := strings.ToLower(strings.TrimSpace(game))
+	return fmt.Sprintf("cnc:v1:minigame:%s:lb:v%d:%s", clean, ver, hashSegment(querySignature))
 }
 
 // KeyMinigameGlobalLeaderboard builds the versioned cache key for unified Arcade leaderboard queries.
