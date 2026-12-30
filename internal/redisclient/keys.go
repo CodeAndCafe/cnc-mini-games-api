@@ -102,6 +102,9 @@ const (
 	// KeyMinigameBauCuaLeaderboardVersion tracks Bau Cua Tom Ca 3D leaderboard cache epoch.
 	KeyMinigameBauCuaLeaderboardVersion = "cnc:v1:minigame:baucua:lb:ver"
 
+	// KeyMinigameSkyGardenLeaderboardVersion tracks Vuon May (Sky Garden) leaderboard cache epoch.
+	KeyMinigameSkyGardenLeaderboardVersion = "cnc:v1:minigame:skygarden:lb:ver"
+
 	// KeyMinigameGlobalLeaderboardVersion tracks the unified Arcade Hall of Fame cache epoch.
 	KeyMinigameGlobalLeaderboardVersion = "cnc:v1:minigame:global:lb:ver"
 )
@@ -244,6 +247,11 @@ func KeyMinigameLudoLeaderboard(ver uint64, querySignature string) string {
 // KeyMinigameBauCuaLeaderboard builds the versioned cache key for Bau Cua Tom Ca 3D leaderboard queries.
 func KeyMinigameBauCuaLeaderboard(ver uint64, querySignature string) string {
 	return fmt.Sprintf("cnc:v1:minigame:baucua:lb:v%d:%s", ver, hashSegment(querySignature))
+}
+
+// KeyMinigameSkyGardenLeaderboard builds the versioned cache key for Vuon May leaderboard queries.
+func KeyMinigameSkyGardenLeaderboard(ver uint64, querySignature string) string {
+	return fmt.Sprintf("cnc:v1:minigame:skygarden:lb:v%d:%s", ver, hashSegment(querySignature))
 }
 
 // KeyMinigameGlobalLeaderboard builds the versioned cache key for unified Arcade leaderboard queries.

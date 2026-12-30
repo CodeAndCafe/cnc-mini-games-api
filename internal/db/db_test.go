@@ -63,6 +63,24 @@ func TestStandaloneSchemasHaveNoBlogUsersFKAndIncludeTrigramIndexes(t *testing.T
 	if strings.Contains(MinigameBauCuaSchemaSQL, "REFERENCES users(") {
 		t.Fatal("MinigameBauCuaSchemaSQL must NOT have a hard FK to blog users table")
 	}
+	if strings.Contains(MinigameSkyGardenSchemaSQL, "REFERENCES users(") {
+		t.Fatal("MinigameSkyGardenSchemaSQL must NOT have a hard FK to blog users table")
+	}
+	for _, want := range []string{
+		"minigame_skygarden_gardens",
+		"minigame_skygarden_matches",
+		"minigame_skygarden_match_players",
+		"minigame_skygarden_leaderboard",
+		"verified_result_json",
+		"idx_minigame_skygarden_lb_elo",
+		"idx_minigame_skygarden_lb_display_name_trgm",
+		"idx_minigame_skygarden_lb_username_trgm",
+		"idx_minigame_skygarden_mp_player_match",
+	} {
+		if !strings.Contains(MinigameSkyGardenSchemaSQL, want) {
+			t.Errorf("MinigameSkyGardenSchemaSQL missing %q", want)
+		}
+	}
 	for _, want := range []string{
 		"minigame_baucua_matches",
 		"minigame_baucua_match_players",
@@ -177,8 +195,8 @@ func TestEnsureSchemaStandalonePostgresIdempotency(t *testing.T) {
 	if err := conn.QueryRow(ctx, "SELECT COUNT(*) FROM schema_migrations").Scan(&migCount); err != nil {
 		t.Fatalf("count schema_migrations: %v", err)
 	}
-	if migCount != 11 {
-		t.Fatalf("schema_migrations count = %d, want 11", migCount)
+	if migCount != 12 {
+		t.Fatalf("schema_migrations count = %d, want 12", migCount)
 	}
 }
 
@@ -302,13 +320,17 @@ func TestEnsureSchemaUpgradesPreExistingSharedBlogDatabase(t *testing.T) {
 		t.Fatalf("existing FK on minigame_guest_profiles should remain untouched: exists=%v err=%v", fkExists, err)
 	}
 
-	// 2. Verify new migration versions recorded AND old 7 migration rows preserved (7 + 11 = 18).
+	// 2. Verify new migration versions recorded AND old 7 migration rows preserved (7 + 12 = 19).
 	var totalMigs int
 	if err := conn.QueryRow(ctx, "SELECT COUNT(*) FROM schema_migrations").Scan(&totalMigs); err != nil {
 		t.Fatalf("count schema_migrations: %v", err)
 	}
-	if totalMigs != 18 {
-		t.Fatalf("schema_migrations count = %d, want 18 (7 legacy + 11 minigame)", totalMigs)
+	if totalMigs != 19 {
+		t.Fatalf("schema_migrations count = %d, want 19 (7 legacy + 12 minigame)", totalMigs)
+	}
+	var skyGardenRecorded bool
+	if err := conn.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE version = $1)", MigrationMinigameSkyGardenSchema).Scan(&skyGardenRecorded); err != nil || !skyGardenRecorded {
+		t.Fatalf("skygarden migration %q not recorded: %v %v", MigrationMinigameSkyGardenSchema, skyGardenRecorded, err)
 	}
 	var bauCuaRecorded bool
 	if err := conn.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE version = $1)", MigrationMinigameBauCuaSchema).Scan(&bauCuaRecorded); err != nil || !bauCuaRecorded {
@@ -335,7 +357,7 @@ func TestEnsureSchemaUpgradesPreExistingSharedBlogDatabase(t *testing.T) {
 		t.Fatalf("ludo migration %q not recorded: %v %v", MigrationMinigameLudoSchema, ludoRecorded, err)
 	}
 
-	// 3. Verify verified_result_json exists on ALL 7 match tables.
+	// 3. Verify verified_result_json exists on ALL 8 match tables.
 	for _, tbl := range []string{
 		"minigame_monopoly_matches",
 		"minigame_gunny_matches",
@@ -344,6 +366,7 @@ func TestEnsureSchemaUpgradesPreExistingSharedBlogDatabase(t *testing.T) {
 		"minigame_bomber_matches",
 		"minigame_ludo_matches",
 		"minigame_baucua_matches",
+		"minigame_skygarden_matches",
 	} {
 		var hasCol bool
 		if err := conn.QueryRow(ctx, `
@@ -397,6 +420,10 @@ func TestEnsureSchemaUpgradesPreExistingSharedBlogDatabase(t *testing.T) {
 		"idx_minigame_baucua_lb_display_name_trgm",
 		"idx_minigame_baucua_lb_username_trgm",
 		"idx_minigame_baucua_mp_player_match",
+		"idx_minigame_skygarden_lb_elo",
+		"idx_minigame_skygarden_lb_display_name_trgm",
+		"idx_minigame_skygarden_lb_username_trgm",
+		"idx_minigame_skygarden_mp_player_match",
 	} {
 		var hasIdx bool
 		if err := conn.QueryRow(ctx, `

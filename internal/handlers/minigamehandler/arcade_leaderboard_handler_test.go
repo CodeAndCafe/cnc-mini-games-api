@@ -256,7 +256,7 @@ func TestArcadeLeaderboardAndProfileRanksHandlers(t *testing.T) {
 		}
 		var anon mgmodel.ProfileRanksResponse
 		_ = json.Unmarshal(rrAnon.Body.Bytes(), &anon)
-		if anon.Overall != nil || anon.TotalArcadePlayers != 3 || len(anon.Games) != 7 {
+		if anon.Overall != nil || anon.TotalArcadePlayers != 3 || len(anon.Games) != 8 {
 			t.Fatalf("unexpected anon profile ranks: %+v", anon)
 		}
 		for _, g := range mgmodel.AllArcadeGames {

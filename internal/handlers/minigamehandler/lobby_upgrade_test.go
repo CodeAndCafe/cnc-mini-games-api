@@ -82,6 +82,14 @@ var allSevenLobbyGames = []sevenGameSpec{
 		joinReq:          map[string]any{},
 		startReq:         map[string]any{},
 	},
+	{
+		name:             "skygarden",
+		basePath:         "/api/minigames/skygarden/rooms",
+		createWaitingReq: map[string]any{"mode": "harvest_festival", "maxPlayers": 4},
+		createSoloReq:    map[string]any{"mode": "harvest_festival", "maxPlayers": 2, "isSoloAi": true},
+		joinReq:          map[string]any{},
+		startReq:         map[string]any{},
+	},
 }
 
 func cloneBody(src map[string]any, overrides map[string]any) map[string]any {
@@ -122,6 +130,13 @@ func forceFinishAnyGameRoom(st *state.AppState, gameName, roomID string) {
 		rm.Game.Phase = baucua.PhaseMatchOver
 		rm.Game.WinnerID = rm.Game.Players[0].ID
 		persistCompletedBauCuaMatchIfNeeded(context.Background(), st, mgr, rm)
+		rm.mu.Unlock()
+	case "skygarden":
+		mgr := skyGardenManagerForState(st)
+		rm := mgr.getRoom(roomID)
+		rm.mu.Lock()
+		rm.Game.Finish("time_up", time.Now().Unix())
+		persistCompletedSkyGardenMatchIfNeeded(context.Background(), st, mgr, rm)
 		rm.mu.Unlock()
 	}
 }
@@ -177,8 +192,8 @@ func TestArcadeLobbySummaryAndSSEStreamAllSevenGames(t *testing.T) {
 		t.Fatalf("expected initial event: lobby_update on /api/minigames/lobby/stream, got %q", sseRec.BodyString())
 	}
 
-	// 3. Create one public waiting room in each of the 7 games (monopoly locked with password).
-	createdIDs := make(map[string]string, 7)
+	// 3. Create one public waiting room in each of the 8 games (monopoly locked with password).
+	createdIDs := make(map[string]string, 8)
 	for _, g := range allSevenLobbyGames {
 		body := cloneBody(g.createWaitingReq, nil)
 		if g.name == "monopoly" {
@@ -201,14 +216,14 @@ func TestArcadeLobbySummaryAndSSEStreamAllSevenGames(t *testing.T) {
 	if err := json.Unmarshal(recP1.Body.Bytes(), &p1Summary); err != nil {
 		t.Fatalf("decode p1 summary: %v", err)
 	}
-	if p1Summary.TotalOpenRooms != 7 {
-		t.Fatalf("expected totalOpenRooms=7 (excluding private & solo), got %d (%+v)", p1Summary.TotalOpenRooms, p1Summary.Games)
+	if p1Summary.TotalOpenRooms != 8 {
+		t.Fatalf("expected totalOpenRooms=8 (excluding private & solo), got %d (%+v)", p1Summary.TotalOpenRooms, p1Summary.Games)
 	}
-	if p1Summary.TotalOnlinePlayers != 9 {
-		t.Fatalf("expected totalOnlinePlayers=9 (7 p1 + 2 p2), got %d", p1Summary.TotalOnlinePlayers)
+	if p1Summary.TotalOnlinePlayers != 10 {
+		t.Fatalf("expected totalOnlinePlayers=10 (8 p1 + 2 p2), got %d", p1Summary.TotalOnlinePlayers)
 	}
-	if len(p1Summary.MyRooms) != 7 {
-		t.Fatalf("expected 7 myRooms for p1, got %d", len(p1Summary.MyRooms))
+	if len(p1Summary.MyRooms) != 8 {
+		t.Fatalf("expected 8 myRooms for p1, got %d", len(p1Summary.MyRooms))
 	}
 	foundLockedMonopoly := false
 	for _, mr := range p1Summary.MyRooms {
@@ -220,18 +235,18 @@ func TestArcadeLobbySummaryAndSSEStreamAllSevenGames(t *testing.T) {
 		t.Fatalf("expected password-locked monopoly room in p1 myRooms, got %+v", p1Summary.MyRooms)
 	}
 
-	// Verify lobby SSE stream received live updates showing totalOpenRooms:7.
+	// Verify lobby SSE stream received live updates showing totalOpenRooms:8.
 	waitDeadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(waitDeadline) {
-		if strings.Contains(sseRec.BodyString(), `"totalOpenRooms":7`) {
+		if strings.Contains(sseRec.BodyString(), `"totalOpenRooms":8`) {
 			break
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
 	cancel()
 	<-sseDone
-	if !strings.Contains(sseRec.BodyString(), `"totalOpenRooms":7`) {
-		t.Fatalf("expected lobby SSE stream to push totalOpenRooms:7, got:\n%s", sseRec.BodyString())
+	if !strings.Contains(sseRec.BodyString(), `"totalOpenRooms":8`) {
+		t.Fatalf("expected lobby SSE stream to push totalOpenRooms:8, got:\n%s", sseRec.BodyString())
 	}
 }
 
@@ -747,6 +762,14 @@ func TestLobbyUpgradeFilesZeroEmEnDashes(t *testing.T) {
 		"bomber_rematch_handlers.go",
 		"ludo_rematch_handlers.go",
 		"baucua_rematch_handlers.go",
+		"skygarden_dto.go",
+		"skygarden_room_store.go",
+		"skygarden_room_presence_adapter.go",
+		"skygarden_garden_handlers.go",
+		"skygarden_handlers.go",
+		"skygarden_rematch_handlers.go",
+		"skygarden_stats_handlers.go",
+		"skygarden_sse.go",
 	}
 	for _, path := range files {
 		raw, err := os.ReadFile(path)

@@ -162,8 +162,11 @@ func TestAggregateArcadeLeaderboardAndProfileRanks(t *testing.T) {
 	if profile.TotalArcadePlayers != 3 || profile.Overall == nil || profile.Overall.Rank != 2 {
 		t.Fatalf("unexpected profile overall: total=%d overall=%+v", profile.TotalArcadePlayers, profile.Overall)
 	}
-	if len(profile.Games) != 7 {
-		t.Fatalf("expected all 7 games in profile ranks, got %d", len(profile.Games))
+	if len(profile.Games) != 8 {
+		t.Fatalf("expected all 8 games in profile ranks, got %d", len(profile.Games))
+	}
+	if sg := profile.Games["skygarden"]; sg.Ranked || sg.Rank != 0 || sg.Elo != 1200 {
+		t.Fatalf("expected unranked skygarden rank=0, got %+v", sg)
 	}
 	if bc := profile.Games["baucua"]; bc.Ranked || bc.Rank != 0 || bc.Elo != 1200 {
 		t.Fatalf("expected unranked baucua rank=0, got %+v", bc)

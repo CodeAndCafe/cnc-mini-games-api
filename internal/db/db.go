@@ -30,17 +30,18 @@ const (
 	PoolMaxSize           = 16
 	SchemaAdvisoryLockID  = 738291046
 
-	MigrationBaseSchema            = "20261230_01_minigames_base_v1"
-	MigrationMinigameSchema        = "20261230_02_minigame_monopoly"
-	MigrationMinigameGunnySchema   = "20261230_03_minigame_gunny"
-	MigrationMinigameUnoSchema     = "20261230_04_minigame_uno"
-	MigrationMinigameKittensSchema = "20261230_05_minigame_kittens"
-	MigrationMinigameHardening     = "20261230_08_minigame_verifier_and_indexes"
-	MigrationMinigameBomberSchema  = "20261230_09_minigame_bomber"
-	MigrationMinigameLudoSchema    = "20261230_10_minigame_ludo"
-	MigrationMinigameGunnyV2       = "20261230_11_minigame_gunny_v2"
-	MigrationMinigameLeaderboardV2 = "20261230_12_minigame_leaderboard_v2"
-	MigrationMinigameBauCuaSchema  = "20261230_13_minigame_baucua"
+	MigrationBaseSchema              = "20261230_01_minigames_base_v1"
+	MigrationMinigameSchema          = "20261230_02_minigame_monopoly"
+	MigrationMinigameGunnySchema     = "20261230_03_minigame_gunny"
+	MigrationMinigameUnoSchema       = "20261230_04_minigame_uno"
+	MigrationMinigameKittensSchema   = "20261230_05_minigame_kittens"
+	MigrationMinigameHardening       = "20261230_08_minigame_verifier_and_indexes"
+	MigrationMinigameBomberSchema    = "20261230_09_minigame_bomber"
+	MigrationMinigameLudoSchema      = "20261230_10_minigame_ludo"
+	MigrationMinigameGunnyV2         = "20261230_11_minigame_gunny_v2"
+	MigrationMinigameLeaderboardV2   = "20261230_12_minigame_leaderboard_v2"
+	MigrationMinigameBauCuaSchema    = "20261230_13_minigame_baucua"
+	MigrationMinigameSkyGardenSchema = "20261230_14_minigame_skygarden"
 )
 
 func hasExplicitConnectTimeout(databaseURL string) bool {
@@ -208,6 +209,7 @@ func EnsureSchema(ctx context.Context, conn *pgxpool.Conn) error {
 		{MigrationMinigameGunnyV2, MinigameGunnyV2SchemaSQL, "gunny_v2"},
 		{MigrationMinigameLeaderboardV2, MinigameLeaderboardV2SchemaSQL, "leaderboard_v2"},
 		{MigrationMinigameBauCuaSchema, MinigameBauCuaSchemaSQL, "baucua"},
+		{MigrationMinigameSkyGardenSchema, MinigameSkyGardenSchemaSQL, "skygarden"},
 	}
 
 	required := make([]string, len(migrations))

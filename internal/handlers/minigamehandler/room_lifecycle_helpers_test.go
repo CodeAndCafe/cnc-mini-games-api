@@ -77,6 +77,13 @@ var allFourGames = []gameTestSpec{
 		joinReq:          map[string]any{},
 		startReq:         map[string]any{},
 	},
+	{
+		name:             "skygarden",
+		basePath:         "/api/minigames/skygarden/rooms",
+		createWaitingReq: map[string]any{"mode": "harvest_festival", "maxPlayers": 2, "botFill": false},
+		joinReq:          map[string]any{},
+		startReq:         map[string]any{},
+	},
 }
 
 type genericRoomPlayer struct {
@@ -285,6 +292,13 @@ func forceFinishRoomForGame(st *state.AppState, gameName, roomID string) {
 		rm.Game.FinalStandings = baucua.ComputeFinalStandings(rm.Game)
 		rm.Game.WinnerID = rm.Game.FinalStandings[0].PlayerID
 		persistCompletedBauCuaMatchIfNeeded(ctx, st, mgr, rm)
+		rm.mu.Unlock()
+	case "skygarden":
+		mgr := skyGardenManagerForState(st)
+		rm := mgr.getRoom(roomID)
+		rm.mu.Lock()
+		rm.Game.Finish("time_up", time.Now().Unix())
+		persistCompletedSkyGardenMatchIfNeeded(ctx, st, mgr, rm)
 		rm.mu.Unlock()
 	}
 }

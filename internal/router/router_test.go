@@ -68,7 +68,7 @@ func TestBuildAppHandlerRegistersAllMinigameRoutesAndGroups(t *testing.T) {
 		{http.MethodGet, "/api/users/profile", "json_api_routes"},
 		{http.MethodGet, "/api/auth/me", "json_api_routes"},
 
-		// Shared guest-session & unified 7-game Arcade Hall of Fame
+		// Shared guest-session & unified 8-game Arcade Hall of Fame
 		{http.MethodPost, "/api/minigames/guest-session", "json_api_routes"},
 		{http.MethodGet, "/api/minigames/guest-session", "json_api_routes"},
 		{http.MethodPatch, "/api/minigames/guest-session", "json_api_routes"},
@@ -202,7 +202,30 @@ func TestBuildAppHandlerRegistersAllMinigameRoutesAndGroups(t *testing.T) {
 		{http.MethodGet, "/api/minigames/baucua/leaderboard", "json_api_routes"},
 		{http.MethodGet, "/api/minigames/baucua/history", "json_api_routes"},
 
-		// SSE routes (arcade lobby + all 7 games)
+		// Vuon May (Sky Garden)
+		{http.MethodGet, "/api/minigames/skygarden/garden", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/skygarden/garden/action", "json_api_routes"},
+		{http.MethodGet, "/api/minigames/skygarden/neighbors", "json_api_routes"},
+		{http.MethodGet, "/api/minigames/skygarden/neighbors/npc_cloud_grandma", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/skygarden/neighbors/npc_cloud_grandma/interact", "json_api_routes"},
+		{http.MethodGet, "/api/minigames/skygarden/rooms", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/skygarden/rooms", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/skygarden/rooms/quick-join", "json_api_routes"},
+		{http.MethodGet, "/api/minigames/skygarden/rooms/ABC123", "json_api_routes"},
+		{http.MethodDelete, "/api/minigames/skygarden/rooms/ABC123", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/skygarden/rooms/ABC123/join", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/skygarden/rooms/ABC123/leave", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/skygarden/rooms/ABC123/ready", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/skygarden/rooms/ABC123/kick", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/skygarden/rooms/ABC123/config", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/skygarden/rooms/ABC123/start", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/skygarden/rooms/ABC123/action", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/skygarden/rooms/ABC123/rematch", "json_api_routes"},
+		{http.MethodPost, "/api/minigames/skygarden/solo", "json_api_routes"},
+		{http.MethodGet, "/api/minigames/skygarden/leaderboard", "json_api_routes"},
+		{http.MethodGet, "/api/minigames/skygarden/history", "json_api_routes"},
+
+		// SSE routes (arcade lobby + all 8 games)
 		{http.MethodGet, "/api/minigames/lobby/stream", "sse_routes"},
 		{http.MethodGet, "/api/minigames/monopoly/rooms/ABC123/stream", "sse_routes"},
 		{http.MethodGet, "/api/minigames/gunny/rooms/ABC123/stream", "sse_routes"},
@@ -211,6 +234,7 @@ func TestBuildAppHandlerRegistersAllMinigameRoutesAndGroups(t *testing.T) {
 		{http.MethodGet, "/api/minigames/bomber/rooms/ABC123/stream", "sse_routes"},
 		{http.MethodGet, "/api/minigames/ludo/rooms/ABC123/stream", "sse_routes"},
 		{http.MethodGet, "/api/minigames/baucua/rooms/ABC123/stream", "sse_routes"},
+		{http.MethodGet, "/api/minigames/skygarden/rooms/ABC123/stream", "sse_routes"},
 	}
 
 	for _, tc := range cases {

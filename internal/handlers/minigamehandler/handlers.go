@@ -81,6 +81,7 @@ func RegisterJSONRoutes(mux *http.ServeMux, st *state.AppState) {
 	registerBomberJSONRoutes(mux, st)
 	registerLudoJSONRoutes(mux, st)
 	registerBauCuaJSONRoutes(mux, st)
+	registerSkyGardenJSONRoutes(mux, st)
 	registerLobbyControlRoutes(mux, st)
 }
 
@@ -104,6 +105,7 @@ func RegisterSSERoutes(mux *http.ServeMux, st *state.AppState) {
 	})
 	registerLudoSSERoute(mux, st)
 	registerBauCuaSSERoute(mux, st)
+	registerSkyGardenSSERoute(mux, st)
 }
 
 func requireCallerIdentity(w http.ResponseWriter, r *http.Request, st *state.AppState) (*CallerIdentity, bool) {

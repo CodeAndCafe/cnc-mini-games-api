@@ -21,8 +21,8 @@ const (
 	DefaultArcadeInitialELO      = 1200
 )
 
-// AllArcadeGames defines the canonical ordering of all 7 supported mini-games.
-var AllArcadeGames = []string{"monopoly", "gunny", "uno", "kittens", "bomber", "ludo", "baucua"}
+// AllArcadeGames defines the canonical ordering of all 8 supported mini-games.
+var AllArcadeGames = []string{"monopoly", "gunny", "uno", "kittens", "bomber", "ludo", "baucua", "skygarden"}
 
 // ArcadeGameRow carries one player's single-game aggregate snapshot from DB or in-memory stores.
 type ArcadeGameRow struct {
@@ -111,7 +111,7 @@ func (q ArcadeLeaderboardQuery) Normalize() ArcadeLeaderboardQuery {
 		q.Sort = "arcade_power"
 	}
 	switch strings.ToLower(strings.TrimSpace(q.Game)) {
-	case "monopoly", "gunny", "uno", "kittens", "bomber", "ludo", "baucua":
+	case "monopoly", "gunny", "uno", "kittens", "bomber", "ludo", "baucua", "skygarden":
 		q.Game = strings.ToLower(strings.TrimSpace(q.Game))
 	default:
 		q.Game = "all"
@@ -258,7 +258,7 @@ func AggregateArcadeLeaderboard(
 				avatarURL:    r.AvatarURL,
 				avatarSeed:   r.AvatarSeed,
 				lastPlayedAt: r.LastPlayedAt,
-				games:        make(map[string]ArcadeGameRow, 7),
+				games:        make(map[string]ArcadeGameRow, 8),
 			}
 			byPlayer[key] = agg
 		} else {
@@ -614,8 +614,13 @@ func FetchAllArcadeGameRows(ctx context.Context, q base.DBTX, filter string) ([]
 		SELECT 'baucua' AS game, player_type, player_id, display_name, username, avatar_url, avatar_seed,
 		       elo_rating, GREATEST(peak_elo, elo_rating), games_played, wins, losses, best_streak, best_coins, last_played_at
 		FROM minigame_baucua_leaderboard
+		WHERE games_played > 0%s
+		UNION ALL
+		SELECT 'skygarden' AS game, player_type, player_id, display_name, username, avatar_url, avatar_seed,
+		       elo_rating, GREATEST(peak_elo, elo_rating), games_played, wins, losses, best_streak, best_prosperity, last_played_at
+		FROM minigame_skygarden_leaderboard
 		WHERE games_played > 0%s`,
-		typeFilter, typeFilter, typeFilter, typeFilter, typeFilter, typeFilter, typeFilter,
+		typeFilter, typeFilter, typeFilter, typeFilter, typeFilter, typeFilter, typeFilter, typeFilter,
 	)
 
 	rows, err := q.Query(ctx, sql)

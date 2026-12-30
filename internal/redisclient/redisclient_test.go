@@ -179,6 +179,12 @@ func TestKeyBuildersClientIPAndNilFailOpen(t *testing.T) {
 	if bk := KeyMinigameBomberLeaderboard(3, "all|all|elo||20|0"); !strings.HasPrefix(bk, "cnc:v1:minigame:bomber:lb:v3:") {
 		t.Fatalf("unexpected KeyMinigameBomberLeaderboard: %q", bk)
 	}
+	if KeyMinigameSkyGardenLeaderboardVersion != "cnc:v1:minigame:skygarden:lb:ver" {
+		t.Fatalf("unexpected KeyMinigameSkyGardenLeaderboardVersion: %q", KeyMinigameSkyGardenLeaderboardVersion)
+	}
+	if sk := KeyMinigameSkyGardenLeaderboard(4, "all|all|elo||20|0"); !strings.HasPrefix(sk, "cnc:v1:minigame:skygarden:lb:v4:") {
+		t.Fatalf("unexpected KeyMinigameSkyGardenLeaderboard: %q", sk)
+	}
 	if KeyMinigameLudoLeaderboardVersion != "cnc:v1:minigame:ludo:lb:ver" {
 		t.Fatalf("unexpected KeyMinigameLudoLeaderboardVersion: %q", KeyMinigameLudoLeaderboardVersion)
 	}

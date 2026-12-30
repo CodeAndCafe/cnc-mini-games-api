@@ -241,6 +241,33 @@ func collectMemArcadeGameRows(st *state.AppState) []mgmodel.ArcadeGameRow {
 	}
 	bauCuaMgr.memMu.RUnlock()
 
+	skyMgr := skyGardenManagerForState(st)
+	skyMgr.memMu.RLock()
+	for _, r := range skyMgr.memLB {
+		e := r.entry
+		if e.GamesPlayed <= 0 {
+			continue
+		}
+		rows = append(rows, mgmodel.ArcadeGameRow{
+			Game:          "skygarden",
+			PlayerType:    e.PlayerType,
+			PlayerID:      e.PlayerID,
+			DisplayName:   e.DisplayName,
+			Username:      derefOptString(e.Username),
+			AvatarURL:     derefOptString(e.AvatarURL),
+			AvatarSeed:    derefOptString(e.AvatarSeed),
+			Elo:           e.EloRating,
+			PeakElo:       e.PeakElo,
+			Matches:       e.GamesPlayed,
+			Wins:          e.Wins,
+			Losses:        e.Losses,
+			BestStreak:    e.BestStreak,
+			TieBreakScore: e.BestProsperity,
+			LastPlayedAt:  parseOptTimeISO(e.LastPlayedAt),
+		})
+	}
+	skyMgr.memMu.RUnlock()
+
 	return rows
 }
 

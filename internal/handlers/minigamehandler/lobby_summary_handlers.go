@@ -27,6 +27,7 @@ var arcadeLobbyGameOrder = []string{
 	"bomber",
 	"ludo",
 	"baucua",
+	"skygarden",
 }
 
 // ArcadeLobbyGameStatsDTO aggregates live lobby metrics for one mini-game.
@@ -472,6 +473,53 @@ func buildArcadeLobbySummary(st *state.AppState, callerID string) ArcadeLobbySum
 			rm.mu.RUnlock()
 		}
 		games["baucua"] = stats
+	}
+
+	// 8. Sky Garden (Vuon May)
+	{
+		var stats ArcadeLobbyGameStatsDTO
+		for _, rm := range skyGardenManagerForState(st).roomIndex.snapshotList() {
+			rm.mu.RLock()
+			if rm.closed {
+				rm.mu.RUnlock()
+				continue
+			}
+			if rm.Status == "waiting" && !rm.IsPrivate && !rm.IsSoloAI {
+				stats.OpenRooms++
+			}
+			if rm.Status == "waiting" || rm.Status == "playing" {
+				stats.ActiveRooms++
+			}
+			callerSeated := false
+			for i := range rm.Players {
+				p := rm.Players[i]
+				if !p.IsBot && p.Connected {
+					stats.PlayersOnline++
+				}
+				if callerID != "" && p.ID == callerID && (!p.IsBot || rm.isDisconnectedBotTakeoverLocked(callerID)) {
+					callerSeated = true
+				}
+			}
+			if callerSeated && (rm.Status == "waiting" || rm.Status == "playing") {
+				mySortable = append(mySortable, myRoomSortable{
+					dto: ArcadeMyRoomDTO{
+						Game:        "skygarden",
+						RoomID:      rm.ID.String(),
+						RoomCode:    rm.Code,
+						Name:        rm.Name,
+						Status:      rm.Status,
+						PlayerCount: len(rm.Players),
+						MaxPlayers:  rm.MaxPlayers,
+						IsHost:      rm.HostActorID == callerID,
+						HasPassword: rm.Password != "",
+					},
+					createdAt: rm.CreatedAt,
+					updatedAt: rm.UpdatedAt,
+				})
+			}
+			rm.mu.RUnlock()
+		}
+		games["skygarden"] = stats
 	}
 
 	totalOpen := 0

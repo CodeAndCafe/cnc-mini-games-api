@@ -125,7 +125,7 @@ func registerLobbyControlRoutes(mux *http.ServeMux, st *state.AppState) {
 		getArcadeLobbySummary(w, r, st)
 	})
 
-	// 1-click quick-join across all 7 games
+	// 1-click quick-join across all 8 games
 	mux.HandleFunc("POST /api/minigames/monopoly/rooms/quick-join", func(w http.ResponseWriter, r *http.Request) {
 		quickJoinMonopolyRoom(w, r, st)
 	})
@@ -147,6 +147,9 @@ func registerLobbyControlRoutes(mux *http.ServeMux, st *state.AppState) {
 	mux.HandleFunc("POST /api/minigames/baucua/rooms/quick-join", func(w http.ResponseWriter, r *http.Request) {
 		quickJoinBauCuaRoom(w, r, st)
 	})
+	mux.HandleFunc("POST /api/minigames/skygarden/rooms/quick-join", func(w http.ResponseWriter, r *http.Request) {
+		quickJoinSkyGardenRoom(w, r, st)
+	})
 
 	// Interactive ready toggle (Bau Cua already registers its own /ready route)
 	mux.HandleFunc("POST /api/minigames/monopoly/rooms/{id}/ready", func(w http.ResponseWriter, r *http.Request) {
@@ -167,8 +170,11 @@ func registerLobbyControlRoutes(mux *http.ServeMux, st *state.AppState) {
 	mux.HandleFunc("POST /api/minigames/ludo/rooms/{id}/ready", func(w http.ResponseWriter, r *http.Request) {
 		readyLudoRoom(w, r, st)
 	})
+	mux.HandleFunc("POST /api/minigames/skygarden/rooms/{id}/ready", func(w http.ResponseWriter, r *http.Request) {
+		readySkyGardenRoom(w, r, st)
+	})
 
-	// Host kick player across all 7 games
+	// Host kick player across all 8 games
 	mux.HandleFunc("POST /api/minigames/monopoly/rooms/{id}/kick", func(w http.ResponseWriter, r *http.Request) {
 		kickMonopolyRoomPlayer(w, r, st)
 	})
@@ -189,6 +195,9 @@ func registerLobbyControlRoutes(mux *http.ServeMux, st *state.AppState) {
 	})
 	mux.HandleFunc("POST /api/minigames/baucua/rooms/{id}/kick", func(w http.ResponseWriter, r *http.Request) {
 		kickBauCuaRoomPlayer(w, r, st)
+	})
+	mux.HandleFunc("POST /api/minigames/skygarden/rooms/{id}/kick", func(w http.ResponseWriter, r *http.Request) {
+		kickSkyGardenRoomPlayer(w, r, st)
 	})
 
 	// Waiting-room config for Monopoly & Gunny alias

@@ -136,8 +136,8 @@ func TestPostgresBauCuaMatchLeaderboardRenameAndAtomic7GameClaim(t *testing.T) {
 		t.Fatalf("unexpected 7-game QueryArcadeLeaderboard: (%+v, %v)", globalResp, appErr)
 	}
 	ranksResp, appErr := QueryProfileRanks(ctx, scopedPool, "guest", guestID.String())
-	if appErr != nil || len(ranksResp.Games) != 7 || !ranksResp.Games["baucua"].Ranked || ranksResp.Games["baucua"].Rank != 1 {
-		t.Fatalf("unexpected 7-game QueryProfileRanks: (%+v, %v)", ranksResp, appErr)
+	if appErr != nil || len(ranksResp.Games) != 8 || !ranksResp.Games["baucua"].Ranked || ranksResp.Games["baucua"].Rank != 1 {
+		t.Fatalf("unexpected 8-game QueryProfileRanks: (%+v, %v)", ranksResp, appErr)
 	}
 
 	// Atomic guest claim merges Bau Cua stats & history to user

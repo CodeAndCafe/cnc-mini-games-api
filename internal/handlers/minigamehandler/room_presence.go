@@ -512,7 +512,7 @@ func handleDeleteManagedRoom[R managedRoom](
 	apperr.WriteExpressJSON(w, http.StatusOK, deleteRoomResponse{OK: true, RoomID: roomID.String()})
 }
 
-// sweepAllRooms runs presence reaping and hard TTL expiry across all 7 game stores.
+// sweepAllRooms runs presence reaping and hard TTL expiry across all 8 game stores.
 func sweepAllRooms(st *state.AppState, now time.Time) {
 	if st == nil {
 		return
@@ -524,4 +524,5 @@ func sweepAllRooms(st *state.AppState, now time.Time) {
 	bomberManagerForState(st).sweepExpiredWithState(st, now)
 	ludoManagerForState(st).sweepExpiredWithState(st, now)
 	bauCuaManagerForState(st).sweepExpiredWithState(st, now)
+	skyGardenManagerForState(st).sweepExpiredWithState(st, now)
 }
