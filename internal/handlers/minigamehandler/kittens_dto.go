@@ -10,20 +10,21 @@ import (
 
 // KittensRoomPlayerSummaryDTO represents one seated player in an Exploding Kittens lobby or match.
 type KittensRoomPlayerSummaryDTO struct {
-	ID           string               `json:"id"`
-	SeatIndex    int                  `json:"seatIndex"`
-	PlayerType   kittens.PlayerType   `json:"playerType"`
-	PlayerID     *string              `json:"playerId"`
-	DisplayName  string               `json:"displayName"`
-	Username     *string              `json:"username,omitempty"`
-	AvatarURL    *string              `json:"avatarUrl,omitempty"`
-	AvatarSeed   *string              `json:"avatarSeed,omitempty"`
-	AvatarID     kittens.AvatarID     `json:"avatarId"`
-	IsHost       bool                 `json:"isHost"`
-	IsAI         bool                 `json:"isAi"`
-	AIDifficulty kittens.AIDifficulty `json:"aiDifficulty,omitempty"`
-	Ready        bool                 `json:"ready"`
-	Connected    bool                 `json:"connected"`
+	ID            string               `json:"id"`
+	SeatIndex     int                  `json:"seatIndex"`
+	PlayerType    kittens.PlayerType   `json:"playerType"`
+	PlayerID      *string              `json:"playerId"`
+	DisplayName   string               `json:"displayName"`
+	Username      *string              `json:"username,omitempty"`
+	AvatarURL     *string              `json:"avatarUrl,omitempty"`
+	AvatarSeed    *string              `json:"avatarSeed,omitempty"`
+	AvatarID      kittens.AvatarID     `json:"avatarId"`
+	IsHost        bool                 `json:"isHost"`
+	IsAI          bool                 `json:"isAi"`
+	AIDifficulty  kittens.AIDifficulty `json:"aiDifficulty,omitempty"`
+	Ready         bool                 `json:"ready"`
+	Connected     bool                 `json:"connected"`
+	IsBotTakeover bool                 `json:"isBotTakeover,omitempty"`
 }
 
 // KittensRoomSnapshotDTO is the strictly viewer-projected Exploding Kittens room + game snapshot.
@@ -40,6 +41,7 @@ type KittensRoomSnapshotDTO struct {
 	TurnTimeoutSec int                           `json:"turnTimeoutSec"`
 	NopeWindowMs   int                           `json:"nopeWindowMs"`
 	IsPrivate      bool                          `json:"isPrivate"`
+	HasPassword    bool                          `json:"hasPassword"`
 	IsSoloAI       bool                          `json:"isSoloAi"`
 	RequestedAI    int                           `json:"requestedAi"`
 	AIDifficulty   kittens.AIDifficulty          `json:"aiDifficulty"`

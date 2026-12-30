@@ -21,33 +21,35 @@ import (
 )
 
 type bauCuaRoom struct {
-	mu             sync.RWMutex
-	ID             uuid.UUID
-	Code           string
-	Name           string
-	HostActorID    string
-	Status         string // "waiting" | "playing" | "finished"
-	Mode           baucua.Mode
-	MaxPlayers     int
-	IsPrivate      bool
-	IsSoloAI       bool
-	BotFill        bool
-	RequestedAI    int
-	AIDifficulty   baucua.AIDifficulty
-	Players        []BauCuaRoomPlayerSummaryDTO
-	Game           *baucua.GameState
-	RematchRoomID  *uuid.UUID
-	VerifiedResult *verifier.VerifiedMatchResult
-	MatchID        uuid.UUID
-	MatchPersisted bool
-	Version        int64
-	CreatedAt      time.Time
-	StartedAt      time.Time
-	UpdatedAt      time.Time
-	FinishedAt     *time.Time
-	presence       roomPresence
-	closed         bool
-	closedReason   string
+	mu                    sync.RWMutex
+	ID                    uuid.UUID
+	Code                  string
+	Name                  string
+	HostActorID           string
+	Status                string // "waiting" | "playing" | "finished"
+	Mode                  baucua.Mode
+	MaxPlayers            int
+	IsPrivate             bool
+	Password              string
+	IsSoloAI              bool
+	BotFill               bool
+	RequestedAI           int
+	AIDifficulty          baucua.AIDifficulty
+	Players               []BauCuaRoomPlayerSummaryDTO
+	Game                  *baucua.GameState
+	RematchRoomID         *uuid.UUID
+	VerifiedResult        *verifier.VerifiedMatchResult
+	MatchID               uuid.UUID
+	MatchPersisted        bool
+	Version               int64
+	CreatedAt             time.Time
+	StartedAt             time.Time
+	UpdatedAt             time.Time
+	FinishedAt            *time.Time
+	presence              roomPresence
+	disconnectedBotOrigin map[string]baucua.PlayerType
+	closed                bool
+	closedReason          string
 }
 
 func (rm *bauCuaRoom) snapshotLocked(viewerActorID string) BauCuaRoomSnapshotDTO {
@@ -57,7 +59,7 @@ func (rm *bauCuaRoom) snapshotLocked(viewerActorID string) BauCuaRoomSnapshotDTO
 	var myActorPtr *string
 	if viewerActorID != "" {
 		for _, p := range players {
-			if p.ID == viewerActorID && !p.IsBot {
+			if p.ID == viewerActorID && (!p.IsBot || rm.isDisconnectedBotTakeoverLocked(viewerActorID)) {
 				v := viewerActorID
 				myActorPtr = &v
 				break
@@ -131,6 +133,7 @@ func (rm *bauCuaRoom) snapshotLocked(viewerActorID string) BauCuaRoomSnapshotDTO
 		Mode:           rm.Mode,
 		MaxPlayers:     rm.MaxPlayers,
 		IsPrivate:      rm.IsPrivate,
+		HasPassword:    rm.Password != "",
 		IsSoloAI:       rm.IsSoloAI,
 		BotFill:        rm.BotFill,
 		RequestedAI:    rm.RequestedAI,
@@ -217,7 +220,7 @@ func (m *BauCuaRoomManager) listPublicRooms(viewer *CallerIdentity) []BauCuaRoom
 		isSeated := false
 		if viewerID != "" {
 			for _, p := range rm.Players {
-				if p.ID == viewerID && !p.IsBot && (rm.Status != "finished" || p.Connected) {
+				if p.ID == viewerID && (!p.IsBot || rm.isDisconnectedBotTakeoverLocked(viewerID)) && (rm.Status != "finished" || p.Connected) {
 					isSeated = true
 					break
 				}

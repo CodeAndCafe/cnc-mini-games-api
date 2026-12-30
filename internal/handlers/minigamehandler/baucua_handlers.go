@@ -106,6 +106,7 @@ type createBauCuaRoomRequest struct {
 	Mode         string `json:"mode"`
 	MaxPlayers   int    `json:"maxPlayers"`
 	IsPrivate    bool   `json:"isPrivate"`
+	Password     string `json:"password,omitempty"`
 	IsSoloAI     bool   `json:"isSoloAi"`
 	BotFill      *bool  `json:"botFill,omitempty"`
 	RequestedAI  *int   `json:"requestedAi,omitempty"`
@@ -180,6 +181,7 @@ func createBauCuaRoom(w http.ResponseWriter, r *http.Request, st *state.AppState
 		Mode:         mode,
 		MaxPlayers:   maxPlayers,
 		IsPrivate:    body.IsPrivate || body.IsSoloAI,
+		Password:     sanitizeRoomPassword(body.Password),
 		IsSoloAI:     body.IsSoloAI,
 		BotFill:      botFill,
 		RequestedAI:  requestedAI,
@@ -211,6 +213,7 @@ func createBauCuaRoom(w http.ResponseWriter, r *http.Request, st *state.AppState
 	snap := rm.snapshotLocked(hostID)
 	rm.mu.RUnlock()
 
+	publishMinigameWakeup(st, rm.ID, snap.Version, "state_update", "")
 	apperr.SetCacheControl(w, apperr.CacheControlPrivateNoStore)
 	apperr.WriteExpressJSON(w, http.StatusCreated, bauCuaRoomEnvelopeResponse{Room: snap})
 }
@@ -256,6 +259,10 @@ func getBauCuaRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 	apperr.WriteExpressJSON(w, http.StatusOK, bauCuaRoomEnvelopeResponse{Room: snap})
 }
 
+type joinBauCuaRoomRequest struct {
+	Password string `json:"password,omitempty"`
+}
+
 // POST /api/minigames/baucua/rooms/{id}/join
 func joinBauCuaRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 	if !allowLimit(w, r, st, "mg:baucua:room:join", 40, 5*time.Minute) {
@@ -263,6 +270,11 @@ func joinBauCuaRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) 
 	}
 	ident, ok := requireCallerIdentity(w, r, st)
 	if !ok {
+		return
+	}
+	body, appErr := decodeOptionalJSON[joinBauCuaRoomRequest](r)
+	if appErr != nil {
+		appErr.WriteResponse(w)
 		return
 	}
 	mgr := bauCuaManagerForState(st)
@@ -281,9 +293,11 @@ func joinBauCuaRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) 
 		return
 	}
 	for i := range rm.Players {
-		if rm.Players[i].ID == callerID && !rm.Players[i].IsBot {
+		if rm.Players[i].ID == callerID {
 			reconnected := rm.touchSeatedPlayerLocked(callerID, now)
-			rm.Players[i].Connected = true
+			if !rm.Players[i].IsBot {
+				rm.Players[i].Connected = true
+			}
 			snap := rm.snapshotLocked(callerID)
 			rm.mu.Unlock()
 			if reconnected {
@@ -297,6 +311,11 @@ func joinBauCuaRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) 
 	if rm.Status != "waiting" {
 		rm.mu.Unlock()
 		apperr.StatusMessage(http.StatusConflict, "Sới Bầu Cua đã bắt đầu, không thể tham gia thêm").WriteResponse(w)
+		return
+	}
+	if !checkRoomPasswordLocked(rm.Password, body.Password) {
+		rm.mu.Unlock()
+		writeLobbyErrorJSON(w, http.StatusForbidden, wrongRoomPasswordMsg)
 		return
 	}
 	if rm.IsSoloAI {
@@ -402,12 +421,16 @@ func readyBauCuaRoom(w http.ResponseWriter, r *http.Request, st *state.AppState)
 }
 
 type configBauCuaRoomRequest struct {
-	Mode         *string `json:"mode,omitempty"`
-	MaxPlayers   *int    `json:"maxPlayers,omitempty"`
-	IsPrivate    *bool   `json:"isPrivate,omitempty"`
-	BotFill      *bool   `json:"botFill,omitempty"`
-	RequestedAI  *int    `json:"requestedAi,omitempty"`
-	AIDifficulty *string `json:"aiDifficulty,omitempty"`
+	Name          *string `json:"name,omitempty"`
+	Mode          *string `json:"mode,omitempty"`
+	MaxPlayers    *int    `json:"maxPlayers,omitempty"`
+	IsPrivate     *bool   `json:"isPrivate,omitempty"`
+	Password      *string `json:"password,omitempty"`
+	ClearPassword bool    `json:"clearPassword,omitempty"`
+	BotFill       *bool   `json:"botFill,omitempty"`
+	RequestedAI   *int    `json:"requestedAi,omitempty"`
+	AIDifficulty  *string `json:"aiDifficulty,omitempty"`
+	BotDifficulty *string `json:"botDifficulty,omitempty"`
 }
 
 // POST /api/minigames/baucua/rooms/{id}/config
@@ -450,24 +473,13 @@ func configBauCuaRoom(w http.ResponseWriter, r *http.Request, st *state.AppState
 		return
 	}
 
+	applyHostLobbyFields(
+		&rm.Name, &rm.IsPrivate, &rm.Password, &rm.MaxPlayers,
+		len(rm.Players), baucua.MinPlayers, baucua.MaxPlayers,
+		body.Name, body.IsPrivate, body.Password, body.ClearPassword, body.MaxPlayers,
+	)
 	if body.Mode != nil {
 		rm.Mode = baucua.ParseMode(*body.Mode)
-	}
-	if body.MaxPlayers != nil {
-		mp := *body.MaxPlayers
-		if mp < baucua.MinPlayers {
-			mp = baucua.MinPlayers
-		}
-		if mp > baucua.MaxPlayers {
-			mp = baucua.MaxPlayers
-		}
-		if mp < len(rm.Players) {
-			mp = len(rm.Players)
-		}
-		rm.MaxPlayers = mp
-	}
-	if body.IsPrivate != nil {
-		rm.IsPrivate = *body.IsPrivate
 	}
 	if body.BotFill != nil {
 		rm.BotFill = *body.BotFill
@@ -484,6 +496,8 @@ func configBauCuaRoom(w http.ResponseWriter, r *http.Request, st *state.AppState
 	}
 	if body.AIDifficulty != nil {
 		rm.AIDifficulty = baucua.ParseAIDifficulty(*body.AIDifficulty)
+	} else if body.BotDifficulty != nil {
+		rm.AIDifficulty = baucua.ParseAIDifficulty(*body.BotDifficulty)
 	}
 	rm.touchSeatedPlayerLocked(callerID, now)
 	rm.bumpVersionAndTouchLocked(now)
@@ -495,6 +509,10 @@ func configBauCuaRoom(w http.ResponseWriter, r *http.Request, st *state.AppState
 	apperr.WriteExpressJSON(w, http.StatusOK, bauCuaRoomEnvelopeResponse{Room: snap})
 }
 
+type startBauCuaRoomRequest struct {
+	RequireAllReady bool `json:"requireAllReady,omitempty"`
+}
+
 // POST /api/minigames/baucua/rooms/{id}/start
 func startBauCuaRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 	if !allowLimit(w, r, st, "mg:baucua:room:start", 30, 5*time.Minute) {
@@ -502,6 +520,11 @@ func startBauCuaRoom(w http.ResponseWriter, r *http.Request, st *state.AppState)
 	}
 	ident, ok := requireCallerIdentity(w, r, st)
 	if !ok {
+		return
+	}
+	body, appErr := decodeOptionalJSON[startBauCuaRoomRequest](r)
+	if appErr != nil {
+		appErr.WriteResponse(w)
 		return
 	}
 	mgr := bauCuaManagerForState(st)
@@ -528,6 +551,15 @@ func startBauCuaRoom(w http.ResponseWriter, r *http.Request, st *state.AppState)
 		rm.mu.Unlock()
 		apperr.StatusMessage(http.StatusConflict, "Ván Bầu Cua đã bắt đầu rồi").WriteResponse(w)
 		return
+	}
+	if body.RequireAllReady {
+		for _, p := range rm.Players {
+			if !p.IsBot && !p.IsHost && !p.Ready {
+				rm.mu.Unlock()
+				apperr.StatusMessage(http.StatusConflict, "Chưa phải tất cả người chơi đều sẵn sàng").WriteResponse(w)
+				return
+			}
+		}
 	}
 
 	// Fill requested AI bots (or auto-fill bots when BotFill/IsSoloAI enabled or single human needs opponent).
@@ -679,20 +711,28 @@ func actionBauCuaRoom(w http.ResponseWriter, r *http.Request, st *state.AppState
 		apperr.StatusMessage(http.StatusConflict, "Ván Bầu Cua chưa bắt đầu").WriteResponse(w)
 		return
 	}
-	rm.touchSeatedPlayerLocked(callerID, now)
+	reconnected := rm.touchSeatedPlayerLocked(callerID, now)
 
 	if action.Type == baucua.ActionShakeReveal {
 		isHost := rm.HostActorID == callerID
 		isDealer := rm.Game.DealerSeat >= 0 && rm.Game.DealerSeat < len(rm.Game.Players) && rm.Game.Players[rm.Game.DealerSeat].ID == callerID
 		if !isHost && !isDealer && !rm.Game.AllHumansLocked() {
+			ver := rm.Version
 			rm.mu.Unlock()
+			if reconnected {
+				publishMinigameWakeup(st, rm.ID, ver, "state_update", "")
+			}
 			apperr.StatusMessage(http.StatusForbidden, "Chỉ chủ phòng, nhà cái, hoặc khi mọi người đã chốt cược mới được lắc bát").WriteResponse(w)
 			return
 		}
 	}
 
 	if err := rm.Game.ApplyAction(callerID, action); err != nil {
+		ver := rm.Version
 		rm.mu.Unlock()
+		if reconnected {
+			publishMinigameWakeup(st, rm.ID, ver, "state_update", "")
+		}
 		mapBauCuaEngineError(err).WriteResponse(w)
 		return
 	}
@@ -738,7 +778,7 @@ func leaveBauCuaRoom(w http.ResponseWriter, r *http.Request, st *state.AppState)
 
 	wasSeated := false
 	for i := range rm.Players {
-		if rm.Players[i].ID == callerID && !rm.Players[i].IsBot {
+		if rm.Players[i].ID == callerID && (!rm.Players[i].IsBot || rm.isDisconnectedBotTakeoverLocked(callerID)) {
 			wasSeated = true
 			break
 		}
@@ -781,6 +821,13 @@ func leaveBauCuaRoom(w http.ResponseWriter, r *http.Request, st *state.AppState)
 	if rm.Status == "playing" {
 		rm.presence.remove(callerID)
 		rm.convertPlayingHumansToBotsLocked(map[string]bool{callerID: true})
+		delete(rm.disconnectedBotOrigin, callerID)
+		for i := range rm.Players {
+			if rm.Players[i].ID == callerID {
+				rm.Players[i].IsBotTakeover = false
+				break
+			}
+		}
 		if len(rm.humanIDsLocked()) == 0 {
 			rm.closeLocked("empty")
 			roomID, roomCode := rm.ID, rm.Code

@@ -23,6 +23,7 @@ func (rm *ludoRoom) startedAtLocked() time.Time    { return rm.StartedAt }
 func (rm *ludoRoom) finishedAtLocked() *time.Time  { return rm.FinishedAt }
 func (rm *ludoRoom) presenceLocked() *roomPresence { return &rm.presence }
 func (rm *ludoRoom) hostIDLocked() string          { return rm.HostActorID }
+func (rm *ludoRoom) versionLocked() int64          { return rm.Version }
 func (rm *ludoRoom) bumpVersionLocked() int64      { rm.Version++; return rm.Version }
 func (rm *ludoRoom) closeLocked(reason string) {
 	rm.closed = true
@@ -86,13 +87,18 @@ func (rm *ludoRoom) removeWaitingHumansLocked(stale map[string]bool) {
 }
 
 func (rm *ludoRoom) convertPlayingHumansToBotsLocked(stale map[string]bool) {
+	if rm.disconnectedBotOrigin == nil {
+		rm.disconnectedBotOrigin = make(map[string]ludo.PlayerType, len(stale))
+	}
 	for i := range rm.Players {
 		if !rm.Players[i].IsBot && stale[rm.Players[i].ID] {
+			rm.disconnectedBotOrigin[rm.Players[i].ID] = rm.Players[i].PlayerType
 			rm.Players[i].Connected = false
 			rm.Players[i].IsHost = false
 			rm.Players[i].IsBot = true
 			rm.Players[i].PlayerType = ludo.PlayerTypeBot
 			rm.Players[i].BotDifficulty = ludo.AIMedium
+			rm.Players[i].IsBotTakeover = true
 		}
 	}
 	if rm.Game != nil {

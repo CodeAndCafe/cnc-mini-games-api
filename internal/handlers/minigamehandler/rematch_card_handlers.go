@@ -61,72 +61,97 @@ func rematchUnoRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) 
 		return
 	}
 
-	for oldRoom.RematchRoomID != nil {
-		existingID := *oldRoom.RematchRoomID
-		oldRoom.mu.Unlock()
-		if succ := mgr.getRoom(existingID.String()); succ != nil {
-			succ.mu.Lock()
-			if !succ.closed {
-				alreadySeated := false
-				reconnected := false
-				for i := range succ.Players {
-					if succ.Players[i].ID == callerID {
-						reconnected = succ.touchSeatedPlayerLocked(callerID, now)
-						succ.Players[i].Connected = true
-						alreadySeated = true
-						break
+	cleanedSoleWaiting := false
+	for {
+		for oldRoom.RematchRoomID != nil {
+			existingID := *oldRoom.RematchRoomID
+			oldRoom.mu.Unlock()
+			if succ := mgr.getRoom(existingID.String()); succ != nil {
+				succ.mu.Lock()
+				if !succ.closed {
+					alreadySeated := false
+					reconnected := false
+					for i := range succ.Players {
+						if succ.Players[i].ID == callerID {
+							reconnected = succ.touchSeatedPlayerLocked(callerID, now)
+							if !succ.Players[i].IsAI {
+								succ.Players[i].Connected = true
+							}
+							alreadySeated = true
+							break
+						}
 					}
-				}
-				joined := false
-				if !alreadySeated && succ.Status == "waiting" && len(succ.Players) < succ.MaxPlayers {
-					prefAv := uno.AvatarID("")
-					if callerSeat != nil {
-						prefAv = callerSeat.AvatarID
+					joined := false
+					if !alreadySeated && succ.Status == "waiting" && len(succ.Players) < succ.MaxPlayers {
+						prefAv := uno.AvatarID("")
+						if callerSeat != nil {
+							prefAv = callerSeat.AvatarID
+						}
+						succ.Players = append(succ.Players, UnoRoomPlayerSummaryDTO{
+							ID:          callerID,
+							SeatIndex:   len(succ.Players),
+							PlayerType:  uno.PlayerType(ident.PlayerType),
+							PlayerID:    &callerID,
+							DisplayName: ident.DisplayName,
+							Username:    optStringPtr(ident.Username),
+							AvatarURL:   optStringPtr(ident.AvatarURL),
+							AvatarSeed:  optStringPtr(ident.AvatarSeed),
+							AvatarID:    pickUnusedUnoAvatar(succ.Players, prefAv),
+							IsHost:      false,
+							IsAI:        false,
+							Ready:       true,
+							Connected:   true,
+						})
+						succ.presence.initPlayer(callerID, now)
+						succ.Version++
+						succ.UpdatedAt = now
+						joined = true
 					}
-					succ.Players = append(succ.Players, UnoRoomPlayerSummaryDTO{
-						ID:          callerID,
-						SeatIndex:   len(succ.Players),
-						PlayerType:  uno.PlayerType(ident.PlayerType),
-						PlayerID:    &callerID,
-						DisplayName: ident.DisplayName,
-						Username:    optStringPtr(ident.Username),
-						AvatarURL:   optStringPtr(ident.AvatarURL),
-						AvatarSeed:  optStringPtr(ident.AvatarSeed),
-						AvatarID:    pickUnusedUnoAvatar(succ.Players, prefAv),
-						IsHost:      false,
-						IsAI:        false,
-						Ready:       true,
-						Connected:   true,
+					snap := succ.snapshotLocked(callerID)
+					succVer := succ.Version
+					succ.mu.Unlock()
+					oldRoom.mu.Lock()
+					if !oldRoom.closed {
+						oldRoom.markLeftFinishedLocked(callerID, now)
+					}
+					oldRoom.mu.Unlock()
+					if joined || reconnected {
+						publishMinigameWakeup(st, succ.ID, succVer, "state_update", "")
+					} else {
+						notifyLobbyChanged(st)
+					}
+					apperr.SetCacheControl(w, apperr.CacheControlPrivateNoStore)
+					apperr.WriteExpressJSON(w, http.StatusOK, unoRematchResponse{
+						RematchRoomID: succ.ID.String(),
+						Room:          snap,
 					})
-					succ.presence.initPlayer(callerID, now)
-					succ.Version++
-					succ.UpdatedAt = now
-					joined = true
+					return
 				}
-				snap := succ.snapshotLocked(callerID)
-				succVer := succ.Version
 				succ.mu.Unlock()
-				if joined || reconnected {
-					publishMinigameWakeup(st, succ.ID, succVer, "state_update", "")
-				}
-				apperr.SetCacheControl(w, apperr.CacheControlPrivateNoStore)
-				apperr.WriteExpressJSON(w, http.StatusOK, unoRematchResponse{
-					RematchRoomID: succ.ID.String(),
-					Room:          snap,
-				})
+			}
+			oldRoom.mu.Lock()
+			if oldRoom.closed {
+				oldRoom.mu.Unlock()
+				apperr.StatusMessage(http.StatusNotFound, "Không tìm thấy phòng chơi UNO").WriteResponse(w)
 				return
 			}
-			succ.mu.Unlock()
+			if oldRoom.RematchRoomID != nil && *oldRoom.RematchRoomID == existingID {
+				oldRoom.RematchRoomID = nil
+			}
 		}
-		oldRoom.mu.Lock()
-		if oldRoom.closed {
+		if !cleanedSoleWaiting {
+			cleanedSoleWaiting = true
 			oldRoom.mu.Unlock()
-			apperr.StatusMessage(http.StatusNotFound, "Không tìm thấy phòng chơi UNO").WriteResponse(w)
-			return
+			mgr.deleteSoleHostWaitingRooms(st, callerID)
+			oldRoom.mu.Lock()
+			if oldRoom.closed {
+				oldRoom.mu.Unlock()
+				apperr.StatusMessage(http.StatusNotFound, "Không tìm thấy phòng chơi UNO").WriteResponse(w)
+				return
+			}
+			continue
 		}
-		if oldRoom.RematchRoomID != nil && *oldRoom.RematchRoomID == existingID {
-			oldRoom.RematchRoomID = nil
-		}
+		break
 	}
 
 	isSolo := oldRoom.IsSoloAI || humanCount <= 1
@@ -156,6 +181,7 @@ func rematchUnoRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) 
 		TableTheme:   oldRoom.TableTheme,
 		MaxPlayers:   oldRoom.MaxPlayers,
 		IsPrivate:    oldRoom.IsPrivate,
+		Password:     oldRoom.Password,
 		IsSoloAI:     oldRoom.IsSoloAI,
 		RequestedAI:  oldRoom.RequestedAI,
 		AIDifficulty: oldRoom.AIDifficulty,
@@ -210,6 +236,7 @@ func rematchUnoRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) 
 		newRoom.mu.Unlock()
 
 		oldRoom.RematchRoomID = &newID
+		oldRoom.markLeftFinishedLocked(callerID, now)
 		oldRoom.Version++
 		oldRoom.UpdatedAt = now
 		oldVer := oldRoom.Version
@@ -229,6 +256,7 @@ func rematchUnoRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) 
 	newRoom.mu.Unlock()
 
 	oldRoom.RematchRoomID = &newID
+	oldRoom.markLeftFinishedLocked(callerID, now)
 	oldRoom.Version++
 	oldRoom.UpdatedAt = now
 	oldVer := oldRoom.Version
@@ -290,72 +318,97 @@ func rematchKittensRoom(w http.ResponseWriter, r *http.Request, st *state.AppSta
 		return
 	}
 
-	for oldRoom.RematchRoomID != nil {
-		existingID := *oldRoom.RematchRoomID
-		oldRoom.mu.Unlock()
-		if succ := mgr.getRoom(existingID.String()); succ != nil {
-			succ.mu.Lock()
-			if !succ.closed {
-				alreadySeated := false
-				reconnected := false
-				for i := range succ.Players {
-					if succ.Players[i].ID == callerID {
-						reconnected = succ.touchSeatedPlayerLocked(callerID, now)
-						succ.Players[i].Connected = true
-						alreadySeated = true
-						break
+	cleanedSoleWaiting := false
+	for {
+		for oldRoom.RematchRoomID != nil {
+			existingID := *oldRoom.RematchRoomID
+			oldRoom.mu.Unlock()
+			if succ := mgr.getRoom(existingID.String()); succ != nil {
+				succ.mu.Lock()
+				if !succ.closed {
+					alreadySeated := false
+					reconnected := false
+					for i := range succ.Players {
+						if succ.Players[i].ID == callerID {
+							reconnected = succ.touchSeatedPlayerLocked(callerID, now)
+							if !succ.Players[i].IsAI {
+								succ.Players[i].Connected = true
+							}
+							alreadySeated = true
+							break
+						}
 					}
-				}
-				joined := false
-				if !alreadySeated && succ.Status == "waiting" && len(succ.Players) < succ.MaxPlayers {
-					prefAv := kittens.AvatarID("")
-					if callerSeat != nil {
-						prefAv = callerSeat.AvatarID
+					joined := false
+					if !alreadySeated && succ.Status == "waiting" && len(succ.Players) < succ.MaxPlayers {
+						prefAv := kittens.AvatarID("")
+						if callerSeat != nil {
+							prefAv = callerSeat.AvatarID
+						}
+						succ.Players = append(succ.Players, KittensRoomPlayerSummaryDTO{
+							ID:          callerID,
+							SeatIndex:   len(succ.Players),
+							PlayerType:  kittens.PlayerType(ident.PlayerType),
+							PlayerID:    &callerID,
+							DisplayName: ident.DisplayName,
+							Username:    optStringPtr(ident.Username),
+							AvatarURL:   optStringPtr(ident.AvatarURL),
+							AvatarSeed:  optStringPtr(ident.AvatarSeed),
+							AvatarID:    pickUnusedKittensAvatar(succ.Players, prefAv),
+							IsHost:      false,
+							IsAI:        false,
+							Ready:       true,
+							Connected:   true,
+						})
+						succ.presence.initPlayer(callerID, now)
+						succ.Version++
+						succ.UpdatedAt = now
+						joined = true
 					}
-					succ.Players = append(succ.Players, KittensRoomPlayerSummaryDTO{
-						ID:          callerID,
-						SeatIndex:   len(succ.Players),
-						PlayerType:  kittens.PlayerType(ident.PlayerType),
-						PlayerID:    &callerID,
-						DisplayName: ident.DisplayName,
-						Username:    optStringPtr(ident.Username),
-						AvatarURL:   optStringPtr(ident.AvatarURL),
-						AvatarSeed:  optStringPtr(ident.AvatarSeed),
-						AvatarID:    pickUnusedKittensAvatar(succ.Players, prefAv),
-						IsHost:      false,
-						IsAI:        false,
-						Ready:       true,
-						Connected:   true,
+					snap := succ.snapshotLocked(callerID)
+					succVer := succ.Version
+					succ.mu.Unlock()
+					oldRoom.mu.Lock()
+					if !oldRoom.closed {
+						oldRoom.markLeftFinishedLocked(callerID, now)
+					}
+					oldRoom.mu.Unlock()
+					if joined || reconnected {
+						publishMinigameWakeup(st, succ.ID, succVer, "state_update", "")
+					} else {
+						notifyLobbyChanged(st)
+					}
+					apperr.SetCacheControl(w, apperr.CacheControlPrivateNoStore)
+					apperr.WriteExpressJSON(w, http.StatusOK, kittensRematchResponse{
+						RematchRoomID: succ.ID.String(),
+						Room:          snap,
 					})
-					succ.presence.initPlayer(callerID, now)
-					succ.Version++
-					succ.UpdatedAt = now
-					joined = true
+					return
 				}
-				snap := succ.snapshotLocked(callerID)
-				succVer := succ.Version
 				succ.mu.Unlock()
-				if joined || reconnected {
-					publishMinigameWakeup(st, succ.ID, succVer, "state_update", "")
-				}
-				apperr.SetCacheControl(w, apperr.CacheControlPrivateNoStore)
-				apperr.WriteExpressJSON(w, http.StatusOK, kittensRematchResponse{
-					RematchRoomID: succ.ID.String(),
-					Room:          snap,
-				})
+			}
+			oldRoom.mu.Lock()
+			if oldRoom.closed {
+				oldRoom.mu.Unlock()
+				apperr.StatusMessage(http.StatusNotFound, "Không tìm thấy phòng chơi Mèo Nổ").WriteResponse(w)
 				return
 			}
-			succ.mu.Unlock()
+			if oldRoom.RematchRoomID != nil && *oldRoom.RematchRoomID == existingID {
+				oldRoom.RematchRoomID = nil
+			}
 		}
-		oldRoom.mu.Lock()
-		if oldRoom.closed {
+		if !cleanedSoleWaiting {
+			cleanedSoleWaiting = true
 			oldRoom.mu.Unlock()
-			apperr.StatusMessage(http.StatusNotFound, "Không tìm thấy phòng chơi Mèo Nổ").WriteResponse(w)
-			return
+			mgr.deleteSoleHostWaitingRooms(st, callerID)
+			oldRoom.mu.Lock()
+			if oldRoom.closed {
+				oldRoom.mu.Unlock()
+				apperr.StatusMessage(http.StatusNotFound, "Không tìm thấy phòng chơi Mèo Nổ").WriteResponse(w)
+				return
+			}
+			continue
 		}
-		if oldRoom.RematchRoomID != nil && *oldRoom.RematchRoomID == existingID {
-			oldRoom.RematchRoomID = nil
-		}
+		break
 	}
 
 	isSolo := oldRoom.IsSoloAI || humanCount <= 1
@@ -386,6 +439,7 @@ func rematchKittensRoom(w http.ResponseWriter, r *http.Request, st *state.AppSta
 		TurnTimeoutSec: oldRoom.TurnTimeoutSec,
 		NopeWindowMs:   oldRoom.NopeWindowMs,
 		IsPrivate:      oldRoom.IsPrivate,
+		Password:       oldRoom.Password,
 		IsSoloAI:       oldRoom.IsSoloAI,
 		RequestedAI:    oldRoom.RequestedAI,
 		AIDifficulty:   oldRoom.AIDifficulty,
@@ -440,6 +494,7 @@ func rematchKittensRoom(w http.ResponseWriter, r *http.Request, st *state.AppSta
 		newRoom.mu.Unlock()
 
 		oldRoom.RematchRoomID = &newID
+		oldRoom.markLeftFinishedLocked(callerID, now)
 		oldRoom.Version++
 		oldRoom.UpdatedAt = now
 		oldVer := oldRoom.Version
@@ -459,6 +514,7 @@ func rematchKittensRoom(w http.ResponseWriter, r *http.Request, st *state.AppSta
 	newRoom.mu.Unlock()
 
 	oldRoom.RematchRoomID = &newID
+	oldRoom.markLeftFinishedLocked(callerID, now)
 	oldRoom.Version++
 	oldRoom.UpdatedAt = now
 	oldVer := oldRoom.Version

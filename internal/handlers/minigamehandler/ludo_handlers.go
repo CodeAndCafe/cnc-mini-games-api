@@ -123,6 +123,7 @@ type createLudoRoomRequest struct {
 	BoardTheme   string `json:"boardTheme,omitempty"`
 	MaxPlayers   int    `json:"maxPlayers,omitempty"`
 	IsPrivate    bool   `json:"isPrivate,omitempty"`
+	Password     string `json:"password,omitempty"`
 	IsSoloAI     bool   `json:"isSoloAi,omitempty"`
 	AICount      *int   `json:"aiCount,omitempty"`
 	AIDifficulty string `json:"aiDifficulty,omitempty"`
@@ -191,12 +192,9 @@ func createLudoRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) 
 	}
 	roomID := base.GenerateUUID()
 	code := mgr.allocateUniqueCodeLocked()
-	name := strings.TrimSpace(body.Name)
+	name := mgmodel.SanitizeGuestDisplayName(body.Name)
 	if name == "" {
 		name = fmt.Sprintf("Bàn Cá Ngựa %s", code)
-	}
-	if len([]rune(name)) > 48 {
-		name = string([]rune(name)[:48])
 	}
 
 	now := time.Now().UTC()
@@ -210,6 +208,7 @@ func createLudoRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) 
 		BoardTheme:   theme,
 		MaxPlayers:   maxPlayers,
 		IsPrivate:    body.IsPrivate,
+		Password:     sanitizeRoomPassword(body.Password),
 		IsSoloAI:     body.IsSoloAI,
 		RequestedAI:  requestedAI,
 		AIDifficulty: diff,
@@ -261,13 +260,16 @@ func createLudoRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) 
 		}
 		snap := rm.snapshotLocked(hostID)
 		rm.mu.Unlock()
+		publishMinigameWakeup(st, rm.ID, snap.Version, "state_update", "")
 		apperr.SetCacheControl(w, apperr.CacheControlPrivateNoStore)
 		apperr.WriteExpressJSON(w, http.StatusCreated, ludoRoomEnvelopeResponse{Room: snap})
 		return
 	}
 
+	snap := rm.SnapshotForViewer(hostID)
+	publishMinigameWakeup(st, rm.ID, snap.Version, "state_update", "")
 	apperr.SetCacheControl(w, apperr.CacheControlPrivateNoStore)
-	apperr.WriteExpressJSON(w, http.StatusCreated, ludoRoomEnvelopeResponse{Room: rm.SnapshotForViewer(hostID)})
+	apperr.WriteExpressJSON(w, http.StatusCreated, ludoRoomEnvelopeResponse{Room: snap})
 }
 
 func appendLudoBotsLocked(rm *ludoRoom, targetTotal int) {
@@ -397,7 +399,8 @@ func getLudoRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 }
 
 type joinLudoRoomRequest struct {
-	Ready *bool `json:"ready,omitempty"`
+	Ready    *bool  `json:"ready,omitempty"`
+	Password string `json:"password,omitempty"`
 }
 
 // POST /api/minigames/ludo/rooms/{id}/join
@@ -409,7 +412,7 @@ func joinLudoRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 	if !ok {
 		return
 	}
-	_, appErr := apperr.DecodeAppJSON[joinLudoRoomRequest](r)
+	body, appErr := decodeOptionalJSON[joinLudoRoomRequest](r)
 	if appErr != nil {
 		appErr.WriteResponse(w)
 		return
@@ -431,14 +434,16 @@ func joinLudoRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 	}
 	for i := range rm.Players {
 		if rm.Players[i].ID == callerID {
-			rm.Players[i].Connected = true
-			rm.touchSeatedPlayerLocked(callerID, now)
-			rm.Version++
-			rm.UpdatedAt = now
+			reconnected := rm.touchSeatedPlayerLocked(callerID, now)
+			if !rm.Players[i].IsBot {
+				rm.Players[i].Connected = true
+			}
 			snap := rm.snapshotLocked(callerID)
 			ver := rm.Version
 			rm.mu.Unlock()
-			publishMinigameWakeup(st, rm.ID, ver, "state_update", "")
+			if reconnected {
+				publishMinigameWakeup(st, rm.ID, ver, "state_update", "")
+			}
 			apperr.SetCacheControl(w, apperr.CacheControlPrivateNoStore)
 			apperr.WriteExpressJSON(w, http.StatusOK, ludoRoomEnvelopeResponse{Room: snap})
 			return
@@ -447,6 +452,11 @@ func joinLudoRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 	if rm.Status != "waiting" {
 		rm.mu.Unlock()
 		apperr.StatusMessage(http.StatusConflict, "Phòng Cờ Cá Ngựa đã bắt đầu hoặc đã kết thúc").WriteResponse(w)
+		return
+	}
+	if !checkRoomPasswordLocked(rm.Password, body.Password) {
+		rm.mu.Unlock()
+		writeLobbyErrorJSON(w, http.StatusForbidden, wrongRoomPasswordMsg)
 		return
 	}
 	if len(rm.Players) >= rm.MaxPlayers {
@@ -484,10 +494,17 @@ func joinLudoRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 }
 
 type configLudoRoomRequest struct {
-	Mode         string `json:"mode,omitempty"`
-	BoardTheme   string `json:"boardTheme,omitempty"`
-	AIDifficulty string `json:"aiDifficulty,omitempty"`
-	Ready        *bool  `json:"ready,omitempty"`
+	Name          *string `json:"name,omitempty"`
+	Mode          string  `json:"mode,omitempty"`
+	BoardTheme    string  `json:"boardTheme,omitempty"`
+	MaxPlayers    *int    `json:"maxPlayers,omitempty"`
+	IsPrivate     *bool   `json:"isPrivate,omitempty"`
+	Password      *string `json:"password,omitempty"`
+	ClearPassword bool    `json:"clearPassword,omitempty"`
+	AIDifficulty  string  `json:"aiDifficulty,omitempty"`
+	BotDifficulty string  `json:"botDifficulty,omitempty"`
+	AICount       *int    `json:"aiCount,omitempty"`
+	Ready         *bool   `json:"ready,omitempty"`
 }
 
 // POST /api/minigames/ludo/rooms/{id}/config
@@ -542,6 +559,11 @@ func updateLudoRoomConfig(w http.ResponseWriter, r *http.Request, st *state.AppS
 		rm.Players[seatIdx].Ready = *body.Ready
 	}
 	if rm.HostActorID == callerID {
+		applyHostLobbyFields(
+			&rm.Name, &rm.IsPrivate, &rm.Password, &rm.MaxPlayers,
+			len(rm.Players), ludo.MinPlayers, ludo.MaxPlayers,
+			body.Name, body.IsPrivate, body.Password, body.ClearPassword, body.MaxPlayers,
+		)
 		if body.Mode != "" {
 			m := ludo.Mode(strings.ToLower(strings.TrimSpace(body.Mode)))
 			if ludo.IsValidMode(m) {
@@ -554,11 +576,22 @@ func updateLudoRoomConfig(w http.ResponseWriter, r *http.Request, st *state.AppS
 				rm.BoardTheme = t
 			}
 		}
-		if body.AIDifficulty != "" {
-			d := ludo.AIDifficulty(strings.ToLower(strings.TrimSpace(body.AIDifficulty)))
-			if ludo.IsValidDifficulty(d) {
-				rm.AIDifficulty = d
+		rawDiff := strings.ToLower(strings.TrimSpace(body.AIDifficulty))
+		if rawDiff == "" {
+			rawDiff = strings.ToLower(strings.TrimSpace(body.BotDifficulty))
+		}
+		if rawDiff != "" && ludo.IsValidDifficulty(ludo.AIDifficulty(rawDiff)) {
+			rm.AIDifficulty = ludo.AIDifficulty(rawDiff)
+		}
+		if body.AICount != nil {
+			ai := *body.AICount
+			if ai < 0 {
+				ai = 0
 			}
+			if ai > rm.MaxPlayers-1 {
+				ai = rm.MaxPlayers - 1
+			}
+			rm.RequestedAI = ai
 		}
 	}
 
@@ -574,7 +607,8 @@ func updateLudoRoomConfig(w http.ResponseWriter, r *http.Request, st *state.AppS
 }
 
 type startLudoRoomRequest struct {
-	FillWithBots bool `json:"fillWithBots,omitempty"`
+	FillWithBots    bool `json:"fillWithBots,omitempty"`
+	RequireAllReady bool `json:"requireAllReady,omitempty"`
 }
 
 // POST /api/minigames/ludo/rooms/{id}/start
@@ -614,6 +648,15 @@ func startLudoRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 		rm.mu.Unlock()
 		apperr.StatusMessage(http.StatusConflict, "Ván đấu Cờ Cá Ngựa đã bắt đầu hoặc kết thúc").WriteResponse(w)
 		return
+	}
+	if body.RequireAllReady {
+		for _, p := range rm.Players {
+			if !p.IsBot && !p.IsHost && !p.Ready {
+				rm.mu.Unlock()
+				apperr.StatusMessage(http.StatusConflict, "Chưa phải tất cả người chơi đều sẵn sàng").WriteResponse(w)
+				return
+			}
+		}
 	}
 	if body.FillWithBots || rm.RequestedAI > 0 {
 		target := len(rm.Players) + rm.RequestedAI
@@ -673,7 +716,7 @@ func submitLudoAction(w http.ResponseWriter, r *http.Request, st *state.AppState
 		apperr.StatusMessage(http.StatusNotFound, "Không tìm thấy phòng chơi Cờ Cá Ngựa").WriteResponse(w)
 		return
 	}
-	if !rm.isSeatedHumanLocked(callerID) {
+	if !rm.isSeatedHumanLocked(callerID) && !rm.isDisconnectedBotTakeoverLocked(callerID) {
 		rm.mu.Unlock()
 		apperr.StatusMessage(http.StatusForbidden, "Bạn không phải người chơi trong phòng Cờ Cá Ngựa này").WriteResponse(w)
 		return
@@ -683,11 +726,15 @@ func submitLudoAction(w http.ResponseWriter, r *http.Request, st *state.AppState
 		apperr.StatusMessage(http.StatusConflict, "Ván đấu Cờ Cá Ngựa chưa bắt đầu hoặc đã kết thúc").WriteResponse(w)
 		return
 	}
-	rm.touchSeatedPlayerLocked(callerID, now)
+	reconnected := rm.touchSeatedPlayerLocked(callerID, now)
 
 	engAct := body.toEngineAction()
 	if err := rm.Game.ApplyAction(callerID, engAct); err != nil {
+		ver := rm.Version
 		rm.mu.Unlock()
+		if reconnected {
+			publishMinigameWakeup(st, rm.ID, ver, "state_update", "")
+		}
 		mapLudoEngineError(err).WriteResponse(w)
 		return
 	}
@@ -733,7 +780,7 @@ func stepLudoAI(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 		apperr.StatusMessage(http.StatusNotFound, "Không tìm thấy phòng chơi Cờ Cá Ngựa").WriteResponse(w)
 		return
 	}
-	if !rm.isSeatedHumanLocked(callerID) {
+	if !rm.isSeatedHumanLocked(callerID) && !rm.isDisconnectedBotTakeoverLocked(callerID) {
 		rm.mu.Unlock()
 		apperr.StatusMessage(http.StatusForbidden, "Bạn không có quyền điều khiển phòng Cờ Cá Ngựa này").WriteResponse(w)
 		return
@@ -745,7 +792,7 @@ func stepLudoAI(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 		apperr.WriteExpressJSON(w, http.StatusOK, ludoStepAIResponse{Room: snap, Acted: false})
 		return
 	}
-	rm.touchSeatedPlayerLocked(callerID, now)
+	reconnected := rm.touchSeatedPlayerLocked(callerID, now)
 
 	acted := false
 	if act, ok := ludo.DecideBotAction(rm.Game); ok {
@@ -761,127 +808,15 @@ func stepLudoAI(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 		rm.Version++
 		rm.UpdatedAt = now
 		ver = rm.Version
+	} else if reconnected {
+		ver = rm.Version
 	}
 	snap := rm.snapshotLocked(callerID)
 	rm.mu.Unlock()
 
-	if acted {
+	if acted || reconnected {
 		publishMinigameWakeup(st, rm.ID, ver, "state_update", "")
 	}
 	apperr.SetCacheControl(w, apperr.CacheControlPrivateNoStore)
 	apperr.WriteExpressJSON(w, http.StatusOK, ludoStepAIResponse{Room: snap, Acted: acted})
-}
-
-// POST /api/minigames/ludo/rooms/{id}/leave
-func leaveLudoRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) {
-	if !allowLimit(w, r, st, "mg:ludo:room:leave", 60, time.Minute) {
-		return
-	}
-	ident, ok := requireCallerIdentity(w, r, st)
-	if !ok {
-		return
-	}
-	mgr := ludoManagerForState(st)
-	rm := mgr.getRoom(r.PathValue("id"))
-	if rm == nil {
-		apperr.StatusMessage(http.StatusNotFound, "Không tìm thấy phòng chơi Cờ Cá Ngựa").WriteResponse(w)
-		return
-	}
-
-	callerID := ident.PlayerID.String()
-	now := time.Now().UTC()
-	rm.mu.Lock()
-	if rm.closed {
-		rm.mu.Unlock()
-		apperr.StatusMessage(http.StatusNotFound, "Không tìm thấy phòng chơi Cờ Cá Ngựa").WriteResponse(w)
-		return
-	}
-	if !rm.isSeatedHumanLocked(callerID) {
-		snap := rm.snapshotLocked(callerID)
-		rm.mu.Unlock()
-		apperr.SetCacheControl(w, apperr.CacheControlPrivateNoStore)
-		apperr.WriteExpressJSON(w, http.StatusOK, ludoLeaveRoomResponse{OK: true, Room: &snap})
-		return
-	}
-
-	switch rm.Status {
-	case "waiting":
-		nextPlayers := make([]LudoRoomPlayerSummaryDTO, 0, len(rm.Players))
-		for _, p := range rm.Players {
-			if p.ID != callerID {
-				p.SeatIndex = len(nextPlayers)
-				nextPlayers = append(nextPlayers, p)
-			}
-		}
-		rm.Players = nextPlayers
-		reassignLudoSeatColorsLocked(rm)
-		rm.presence.remove(callerID)
-		if len(rm.humanIDsLocked()) == 0 {
-			rm.closeLocked("empty")
-			rm.mu.Unlock()
-			mgr.deleteRoom(rm)
-			publishMinigameRoomClosed(st, rm.ID, "empty")
-			apperr.SetCacheControl(w, apperr.CacheControlPrivateNoStore)
-			apperr.WriteExpressJSON(w, http.StatusOK, ludoLeaveRoomResponse{OK: true})
-			return
-		}
-		if rm.HostActorID == callerID {
-			rm.assignHostLocked(rm.pickReplacementHostLocked())
-		}
-		rm.Version++
-		rm.UpdatedAt = now
-		snap := rm.snapshotLocked(callerID)
-		ver := rm.Version
-		rm.mu.Unlock()
-		publishMinigameWakeup(st, rm.ID, ver, "state_update", "")
-		apperr.SetCacheControl(w, apperr.CacheControlPrivateNoStore)
-		apperr.WriteExpressJSON(w, http.StatusOK, ludoLeaveRoomResponse{OK: true, Room: &snap})
-
-	case "playing":
-		rm.convertPlayingHumansToBotsLocked(map[string]bool{callerID: true})
-		rm.presence.remove(callerID)
-		if len(rm.humanIDsLocked()) == 0 {
-			rm.closeLocked("empty")
-			rm.mu.Unlock()
-			mgr.deleteRoom(rm)
-			publishMinigameRoomClosed(st, rm.ID, "empty")
-			apperr.SetCacheControl(w, apperr.CacheControlPrivateNoStore)
-			apperr.WriteExpressJSON(w, http.StatusOK, ludoLeaveRoomResponse{OK: true})
-			return
-		}
-		if rm.HostActorID == callerID {
-			rm.assignHostLocked(rm.pickReplacementHostLocked())
-		}
-		rm.Version++
-		rm.UpdatedAt = now
-		snap := rm.snapshotLocked(callerID)
-		ver := rm.Version
-		rm.mu.Unlock()
-		publishMinigameWakeup(st, rm.ID, ver, "state_update", "")
-		apperr.SetCacheControl(w, apperr.CacheControlPrivateNoStore)
-		apperr.WriteExpressJSON(w, http.StatusOK, ludoLeaveRoomResponse{OK: true, Room: &snap})
-
-	default:
-		changed := false
-		for i := range rm.Players {
-			if rm.Players[i].ID == callerID && rm.Players[i].Connected {
-				rm.Players[i].Connected = false
-				changed = true
-				break
-			}
-		}
-		rm.presence.markLeft(callerID, now)
-		if changed {
-			rm.Version++
-			rm.UpdatedAt = now
-		}
-		snap := rm.snapshotLocked(callerID)
-		ver := rm.Version
-		rm.mu.Unlock()
-		if changed {
-			publishMinigameWakeup(st, rm.ID, ver, "state_update", "")
-		}
-		apperr.SetCacheControl(w, apperr.CacheControlPrivateNoStore)
-		apperr.WriteExpressJSON(w, http.StatusOK, ludoLeaveRoomResponse{OK: true, Room: &snap})
-	}
 }

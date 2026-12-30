@@ -551,7 +551,7 @@ func TestUnoRematchNextRoundGuardSSEEmoteAndFinishedLeave(t *testing.T) {
 	m2Body := map[string]any{"action": "draw_card"}
 	switch soloRem.Room.GameState.Phase {
 	case uno.PhaseAwaitingColor:
-		m2Body = map[string]any{"action": "select_color", "color": "red"}
+		m2Body = map[string]any{"action": "select_color", "chosenColor": "RED"}
 	case uno.PhaseAwaitingChallenge:
 		m2Body = map[string]any{"action": "accept_draw4"}
 	}

@@ -210,6 +210,7 @@ type RoomSnapshotDTO struct {
 	Rules          monopoly.GameRulesConfig      `json:"rules"`
 	MaxPlayers     int                           `json:"maxPlayers"`
 	IsPrivate      bool                          `json:"isPrivate"`
+	HasPassword    bool                          `json:"hasPassword"`
 	BotDifficulty  monopoly.BotDifficulty        `json:"botDifficulty"`
 	Players        []RoomPlayerSummaryDTO        `json:"players"`
 	GameState      *MonopolyGameStateDTO         `json:"gameState"`

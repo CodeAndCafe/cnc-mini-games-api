@@ -208,7 +208,7 @@ func emitRoomSweepNotifications(st *state.AppState, notes []roomSweepNotificatio
 	}
 }
 
-// managedRoom unifies lifecycle operations across Monopoly, Gunny, UNO, and Exploding Kittens rooms.
+// managedRoom unifies lifecycle and disconnect-reclaim operations across all 7 mini-game rooms.
 type managedRoom interface {
 	lock()
 	unlock()
@@ -220,6 +220,7 @@ type managedRoom interface {
 	updatedAtLocked() time.Time
 	startedAtLocked() time.Time
 	finishedAtLocked() *time.Time
+	versionLocked() int64
 	bumpVersionLocked() int64
 	bumpVersionAndTouchLocked(now time.Time) int64
 	presenceLocked() *roomPresence
@@ -230,13 +231,18 @@ type managedRoom interface {
 	isSeatedHumanLocked(playerID string) bool
 	isConnectedLocked(playerID string) bool
 	setConnectedLocked(playerID string, connected bool)
+	reclaimDisconnectedHumanLocked(playerID string, now time.Time) bool
 	removeWaitingHumansLocked(stale map[string]bool)
 	convertPlayingHumansToBotsLocked(stale map[string]bool)
 }
 
 func touchManagedSeatedPlayerLocked(rm managedRoom, playerID string, now time.Time) bool {
-	if playerID == "" || !rm.isSeatedHumanLocked(playerID) {
+	if playerID == "" {
 		return false
+	}
+	reclaimed := rm.reclaimDisconnectedHumanLocked(playerID, now)
+	if !rm.isSeatedHumanLocked(playerID) {
+		return reclaimed
 	}
 	rm.presenceLocked().touch(playerID, now)
 	if rm.statusLocked() != "finished" && !rm.isConnectedLocked(playerID) {
@@ -244,7 +250,7 @@ func touchManagedSeatedPlayerLocked(rm managedRoom, playerID string, now time.Ti
 		rm.bumpVersionAndTouchLocked(now)
 		return true
 	}
-	return false
+	return reclaimed
 }
 
 func touchManagedAllHumansLocked(rm managedRoom, now time.Time) {
@@ -261,8 +267,9 @@ func onManagedSSEConnect(st *state.AppState, rm managedRoom, playerID string) bo
 		rm.unlock()
 		return false
 	}
-	changed := false
-	var ver int64
+	reclaimed := rm.reclaimDisconnectedHumanLocked(playerID, now)
+	changed := reclaimed
+	ver := rm.versionLocked()
 	if playerID != "" && rm.isSeatedHumanLocked(playerID) {
 		rm.presenceLocked().sseConnect(playerID, now)
 		if rm.statusLocked() != "finished" && !rm.isConnectedLocked(playerID) {

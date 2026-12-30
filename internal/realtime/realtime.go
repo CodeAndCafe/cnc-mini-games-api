@@ -95,6 +95,7 @@ type MinigameRoomEvent struct {
 	Kind          string    `json:"kind"`
 	Version       int64     `json:"version"`
 	RematchRoomID string    `json:"rematchRoomId,omitempty"`
+	KickedActorID string    `json:"kickedActorId,omitempty"`
 	Reason        string    `json:"reason,omitempty"`
 	Room          any       `json:"room,omitempty"`
 }

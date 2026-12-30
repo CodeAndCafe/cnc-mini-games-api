@@ -31,35 +31,39 @@ var gunnyBotNames = []string{
 }
 
 type gunnyRoom struct {
-	mu             sync.Mutex
-	ID             uuid.UUID
-	Code           string
-	HostActorID    string
-	Status         string // "waiting" | "playing" | "finished"
-	Mode           gunny.GameMode
-	PvPFormat      gunny.PvPFormat
-	PvEMode        gunny.PvEMode
-	BossRushCount  int
-	AllyBotCount   int
-	MapID          gunny.MapID
-	BossID         gunny.BossID
-	MaxPlayers     int
-	IsPrivate      bool
-	BotDifficulty  gunny.BotDifficulty
-	Players        []GunnyRoomPlayerSummaryDTO
-	Game           *gunny.GameState
-	RematchRoomID  *uuid.UUID
-	VerifiedResult *verifier.VerifiedMatchResult
-	Version        int64
-	MatchPersisted bool
-	presence       roomPresence
-	closed         bool
-	closedReason   string
-	CreatedAt      time.Time
-	StartedAt      time.Time
-	TurnStartedAt  time.Time
-	UpdatedAt      time.Time
-	FinishedAt     *time.Time
+	mu                    sync.Mutex
+	ID                    uuid.UUID
+	Code                  string
+	Name                  string
+	HostActorID           string
+	Status                string // "waiting" | "playing" | "finished"
+	Mode                  gunny.GameMode
+	PvPFormat             gunny.PvPFormat
+	PvEMode               gunny.PvEMode
+	BossRushCount         int
+	AllyBotCount          int
+	MapID                 gunny.MapID
+	BossID                gunny.BossID
+	MaxPlayers            int
+	IsPrivate             bool
+	IsSoloAI              bool
+	Password              string
+	BotDifficulty         gunny.BotDifficulty
+	Players               []GunnyRoomPlayerSummaryDTO
+	Game                  *gunny.GameState
+	RematchRoomID         *uuid.UUID
+	VerifiedResult        *verifier.VerifiedMatchResult
+	Version               int64
+	MatchPersisted        bool
+	presence              roomPresence
+	disconnectedBotOrigin map[string]gunny.PlayerType
+	closed                bool
+	closedReason          string
+	CreatedAt             time.Time
+	StartedAt             time.Time
+	TurnStartedAt         time.Time
+	UpdatedAt             time.Time
+	FinishedAt            *time.Time
 }
 
 func (rm *gunnyRoom) snapshotLocked(callerID string) GunnyRoomSnapshotDTO {
@@ -72,12 +76,16 @@ func (rm *gunnyRoom) snapshotLocked(callerID string) GunnyRoomSnapshotDTO {
 	var myID *string
 	if callerID != "" {
 		for _, p := range rm.Players {
-			if p.ID == callerID {
+			if p.ID == callerID && (!p.IsBot || rm.isDisconnectedBotTakeoverLocked(callerID)) {
 				cp := callerID
 				myID = &cp
 				break
 			}
 		}
+	}
+	roomName := rm.Name
+	if roomName == "" {
+		roomName = fmt.Sprintf("Đấu Trường Gunny %s", rm.Code)
 	}
 	var rematchID *string
 	if rm.RematchRoomID != nil && *rm.RematchRoomID != uuid.Nil {
@@ -92,6 +100,7 @@ func (rm *gunnyRoom) snapshotLocked(callerID string) GunnyRoomSnapshotDTO {
 	return GunnyRoomSnapshotDTO{
 		ID:             rm.ID.String(),
 		RoomCode:       rm.Code,
+		Name:           roomName,
 		Status:         rm.Status,
 		Mode:           rm.Mode,
 		PvPFormat:      rm.PvPFormat,
@@ -103,6 +112,7 @@ func (rm *gunnyRoom) snapshotLocked(callerID string) GunnyRoomSnapshotDTO {
 		MaxPlayers:     rm.MaxPlayers,
 		BotDifficulty:  rm.BotDifficulty,
 		IsPrivate:      rm.IsPrivate,
+		HasPassword:    rm.Password != "",
 		HostActorID:    rm.HostActorID,
 		IsHost:         callerID != "" && rm.HostActorID == callerID,
 		MyActorID:      myID,
@@ -182,12 +192,12 @@ func (m *GunnyRoomManager) listPublicRooms(caller *CallerIdentity) []GunnyRoomSn
 			continue
 		}
 		include := false
-		if rm.Status == "waiting" && !rm.IsPrivate {
+		if rm.Status == "waiting" && !rm.IsPrivate && !rm.IsSoloAI && rm.Mode != gunny.ModeSoloPvP {
 			include = true
 		} else if callerID != "" {
 			for _, p := range rm.Players {
 				if p.ID == callerID {
-					if p.IsBot || (rm.Status == "finished" && !p.Connected) {
+					if (p.IsBot && !rm.isDisconnectedBotTakeoverLocked(callerID)) || (rm.Status == "finished" && !p.Connected) {
 						break
 					}
 					include = true

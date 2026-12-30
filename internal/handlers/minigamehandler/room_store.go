@@ -47,6 +47,7 @@ type monopolyRoom struct {
 	Rules                 monopoly.GameRulesConfig
 	MaxPlayers            int
 	IsPrivate             bool
+	Password              string
 	RequestedBots         int
 	BotDifficulty         monopoly.BotDifficulty
 	Players               []RoomPlayerSummaryDTO
@@ -118,6 +119,7 @@ func (rm *monopolyRoom) snapshotLockedFor(callerID string) RoomSnapshotDTO {
 		Rules:          rm.Rules,
 		MaxPlayers:     rm.MaxPlayers,
 		IsPrivate:      rm.IsPrivate,
+		HasPassword:    rm.Password != "",
 		BotDifficulty:  rm.BotDifficulty,
 		Players:        players,
 		GameState:      gs,

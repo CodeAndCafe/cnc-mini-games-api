@@ -28,6 +28,7 @@ func (rm *monopolyRoom) startedAtLocked() time.Time    { return rm.StartedAt }
 func (rm *monopolyRoom) finishedAtLocked() *time.Time  { return rm.FinishedAt }
 func (rm *monopolyRoom) presenceLocked() *roomPresence { return &rm.presence }
 func (rm *monopolyRoom) hostIDLocked() string          { return rm.HostPlayerID }
+func (rm *monopolyRoom) versionLocked() int64          { return rm.Version }
 func (rm *monopolyRoom) bumpVersionLocked() int64 {
 	rm.Version++
 	rm.cachedGameDTO = nil
@@ -198,39 +199,15 @@ func (rm *monopolyRoom) assignHostLocked(hostID string) {
 }
 
 func (rm *monopolyRoom) touchSeatedPlayerLocked(playerID string, now time.Time) bool {
-	reclaimed := rm.reclaimDisconnectedHumanLocked(playerID, now)
-	touched := touchManagedSeatedPlayerLocked(rm, playerID, now)
-	if touched {
+	changed := touchManagedSeatedPlayerLocked(rm, playerID, now)
+	if changed {
 		rm.cachedGameDTO = nil
 	}
-	return reclaimed || touched
+	return changed
 }
 func (rm *monopolyRoom) touchAllHumansLocked(now time.Time) { touchManagedAllHumansLocked(rm, now) }
 func (rm *monopolyRoom) onSSEConnect(st *state.AppState, id string) bool {
-	now := time.Now().UTC()
-	rm.mu.Lock()
-	if rm.closed {
-		rm.mu.Unlock()
-		return false
-	}
-	reclaimed := rm.reclaimDisconnectedHumanLocked(id, now)
-	changed := reclaimed
-	ver := rm.Version
-	if id != "" && rm.isSeatedHumanLocked(id) {
-		rm.presence.sseConnect(id, now)
-		if rm.Status != "finished" && !rm.isConnectedLocked(id) {
-			rm.setConnectedLocked(id, true)
-			ver = rm.bumpVersionAndTouchLocked(now)
-			rm.cachedGameDTO = nil
-			changed = true
-		}
-	}
-	roomID := rm.ID
-	rm.mu.Unlock()
-	if changed {
-		publishMinigameWakeup(st, roomID, ver, "state_update", "")
-	}
-	return true
+	return onManagedSSEConnect(st, rm, id)
 }
 func (rm *monopolyRoom) onSSEDisconnect(st *state.AppState, id string) {
 	onManagedSSEDisconnect(st, rm, id)
@@ -260,6 +237,7 @@ func (rm *gunnyRoom) startedAtLocked() time.Time    { return rm.StartedAt }
 func (rm *gunnyRoom) finishedAtLocked() *time.Time  { return rm.FinishedAt }
 func (rm *gunnyRoom) presenceLocked() *roomPresence { return &rm.presence }
 func (rm *gunnyRoom) hostIDLocked() string          { return rm.HostActorID }
+func (rm *gunnyRoom) versionLocked() int64          { return rm.Version }
 func (rm *gunnyRoom) bumpVersionLocked() int64      { rm.Version++; return rm.Version }
 func (rm *gunnyRoom) closeLocked(reason string) {
 	rm.closed = true
@@ -321,13 +299,18 @@ func (rm *gunnyRoom) removeWaitingHumansLocked(stale map[string]bool) {
 }
 
 func (rm *gunnyRoom) convertPlayingHumansToBotsLocked(stale map[string]bool) {
+	if rm.disconnectedBotOrigin == nil {
+		rm.disconnectedBotOrigin = make(map[string]gunny.PlayerType, len(stale))
+	}
 	for i := range rm.Players {
 		if !rm.Players[i].IsBot && stale[rm.Players[i].ID] {
+			rm.disconnectedBotOrigin[rm.Players[i].ID] = rm.Players[i].PlayerType
 			rm.Players[i].Connected = false
 			rm.Players[i].IsHost = false
 			rm.Players[i].IsBot = true
 			rm.Players[i].PlayerType = gunny.PlayerTypeBot
 			rm.Players[i].BotDifficulty = gunny.BotMedium
+			rm.Players[i].IsBotTakeover = true
 		}
 	}
 	if rm.Game != nil {
@@ -399,6 +382,7 @@ func (rm *unoRoom) startedAtLocked() time.Time    { return rm.StartedAt }
 func (rm *unoRoom) finishedAtLocked() *time.Time  { return rm.FinishedAt }
 func (rm *unoRoom) presenceLocked() *roomPresence { return &rm.presence }
 func (rm *unoRoom) hostIDLocked() string          { return rm.HostActorID }
+func (rm *unoRoom) versionLocked() int64          { return rm.Version }
 func (rm *unoRoom) bumpVersionLocked() int64      { rm.Version++; return rm.Version }
 func (rm *unoRoom) closeLocked(reason string) {
 	rm.closed = true
@@ -461,13 +445,18 @@ func (rm *unoRoom) removeWaitingHumansLocked(stale map[string]bool) {
 }
 
 func (rm *unoRoom) convertPlayingHumansToBotsLocked(stale map[string]bool) {
+	if rm.disconnectedBotOrigin == nil {
+		rm.disconnectedBotOrigin = make(map[string]uno.PlayerType, len(stale))
+	}
 	for i := range rm.Players {
 		if !rm.Players[i].IsAI && stale[rm.Players[i].ID] {
+			rm.disconnectedBotOrigin[rm.Players[i].ID] = rm.Players[i].PlayerType
 			rm.Players[i].Connected = false
 			rm.Players[i].IsHost = false
 			rm.Players[i].IsAI = true
 			rm.Players[i].PlayerType = uno.PlayerTypeBot
 			rm.Players[i].AIDifficulty = uno.AIMedium
+			rm.Players[i].IsBotTakeover = true
 		}
 	}
 	if rm.Game != nil {
@@ -537,6 +526,7 @@ func (rm *kittensRoom) startedAtLocked() time.Time    { return rm.StartedAt }
 func (rm *kittensRoom) finishedAtLocked() *time.Time  { return rm.FinishedAt }
 func (rm *kittensRoom) presenceLocked() *roomPresence { return &rm.presence }
 func (rm *kittensRoom) hostIDLocked() string          { return rm.HostActorID }
+func (rm *kittensRoom) versionLocked() int64          { return rm.Version }
 func (rm *kittensRoom) bumpVersionLocked() int64      { rm.Version++; return rm.Version }
 func (rm *kittensRoom) closeLocked(reason string) {
 	rm.closed = true
@@ -599,13 +589,18 @@ func (rm *kittensRoom) removeWaitingHumansLocked(stale map[string]bool) {
 }
 
 func (rm *kittensRoom) convertPlayingHumansToBotsLocked(stale map[string]bool) {
+	if rm.disconnectedBotOrigin == nil {
+		rm.disconnectedBotOrigin = make(map[string]kittens.PlayerType, len(stale))
+	}
 	for i := range rm.Players {
 		if !rm.Players[i].IsAI && stale[rm.Players[i].ID] {
+			rm.disconnectedBotOrigin[rm.Players[i].ID] = rm.Players[i].PlayerType
 			rm.Players[i].Connected = false
 			rm.Players[i].IsHost = false
 			rm.Players[i].IsAI = true
 			rm.Players[i].PlayerType = kittens.PlayerTypeBot
 			rm.Players[i].AIDifficulty = kittens.AIMedium
+			rm.Players[i].IsBotTakeover = true
 		}
 	}
 	if rm.Game != nil {
@@ -677,6 +672,7 @@ func (rm *bomberRoom) startedAtLocked() time.Time    { return rm.StartedAt }
 func (rm *bomberRoom) finishedAtLocked() *time.Time  { return rm.FinishedAt }
 func (rm *bomberRoom) presenceLocked() *roomPresence { return &rm.presence }
 func (rm *bomberRoom) hostIDLocked() string          { return rm.HostActorID }
+func (rm *bomberRoom) versionLocked() int64          { return rm.Version }
 func (rm *bomberRoom) bumpVersionLocked() int64      { rm.Version++; return rm.Version }
 func (rm *bomberRoom) closeLocked(reason string) {
 	rm.closed = true
@@ -743,13 +739,18 @@ func (rm *bomberRoom) removeWaitingHumansLocked(stale map[string]bool) {
 }
 
 func (rm *bomberRoom) convertPlayingHumansToBotsLocked(stale map[string]bool) {
+	if rm.disconnectedBotOrigin == nil {
+		rm.disconnectedBotOrigin = make(map[string]bomber.PlayerType, len(stale))
+	}
 	for i := range rm.Players {
 		if !rm.Players[i].IsBot && stale[rm.Players[i].ID] {
+			rm.disconnectedBotOrigin[rm.Players[i].ID] = rm.Players[i].PlayerType
 			rm.Players[i].Connected = false
 			rm.Players[i].IsHost = false
 			rm.Players[i].IsBot = true
 			rm.Players[i].PlayerType = bomber.PlayerTypeBot
 			rm.Players[i].BotDifficulty = bomber.AIMedium
+			rm.Players[i].IsBotTakeover = true
 		}
 	}
 	if rm.Game != nil {

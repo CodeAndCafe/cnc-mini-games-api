@@ -81,10 +81,12 @@ func RegisterJSONRoutes(mux *http.ServeMux, st *state.AppState) {
 	registerBomberJSONRoutes(mux, st)
 	registerLudoJSONRoutes(mux, st)
 	registerBauCuaJSONRoutes(mux, st)
+	registerLobbyControlRoutes(mux, st)
 }
 
 // RegisterSSERoutes mounts uncompressed Mini Game SSE stream routes on sseMux.
 func RegisterSSERoutes(mux *http.ServeMux, st *state.AppState) {
+	registerLobbySSERoute(mux, st)
 	mux.HandleFunc("GET /api/minigames/monopoly/rooms/{id}/stream", func(w http.ResponseWriter, r *http.Request) {
 		streamRoom(w, r, st)
 	})
@@ -167,6 +169,7 @@ type createRoomRequest struct {
 	Mode          string                    `json:"mode"`
 	MaxPlayers    int                       `json:"maxPlayers"`
 	IsPrivate     bool                      `json:"isPrivate"`
+	Password      string                    `json:"password,omitempty"`
 	BotCount      *int                      `json:"botCount,omitempty"`
 	BotDifficulty string                    `json:"botDifficulty"`
 	TokenID       string                    `json:"tokenId"`
@@ -262,6 +265,7 @@ func createRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 		Rules:         rules,
 		MaxPlayers:    maxPlayers,
 		IsPrivate:     body.IsPrivate,
+		Password:      sanitizeRoomPassword(body.Password),
 		RequestedBots: requestedBots,
 		BotDifficulty: diff,
 		Players: []RoomPlayerSummaryDTO{{
@@ -346,7 +350,8 @@ func getRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 }
 
 type joinRoomRequest struct {
-	TokenID string `json:"tokenId"`
+	TokenID  string `json:"tokenId"`
+	Password string `json:"password,omitempty"`
 }
 
 // POST /api/minigames/monopoly/rooms/{id}/join
@@ -399,6 +404,11 @@ func joinRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 		apperr.StatusMessage(http.StatusConflict, "Phòng chơi đã bắt đầu hoặc đã kết thúc").WriteResponse(w)
 		return
 	}
+	if !checkRoomPasswordLocked(rm.Password, body.Password) {
+		rm.mu.Unlock()
+		writeLobbyErrorJSON(w, http.StatusForbidden, wrongRoomPasswordMsg)
+		return
+	}
 	if len(rm.Players) >= rm.MaxPlayers {
 		rm.mu.Unlock()
 		apperr.StatusMessage(http.StatusConflict, "Phòng chơi đã đủ số lượng người chơi").WriteResponse(w)
@@ -431,7 +441,8 @@ func joinRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 }
 
 type startRoomRequest struct {
-	FillBots bool `json:"fillBots"`
+	FillBots        bool `json:"fillBots"`
+	RequireAllReady bool `json:"requireAllReady,omitempty"`
 }
 
 // POST /api/minigames/monopoly/rooms/{id}/start
@@ -471,6 +482,15 @@ func startRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 		rm.mu.Unlock()
 		apperr.StatusMessage(http.StatusConflict, "Ván đấu đã bắt đầu").WriteResponse(w)
 		return
+	}
+	if body.RequireAllReady {
+		for _, p := range rm.Players {
+			if p.PlayerType != monopoly.PlayerTypeBot && !p.IsHost && !p.Ready {
+				rm.mu.Unlock()
+				apperr.StatusMessage(http.StatusConflict, "Chưa phải tất cả người chơi đều sẵn sàng").WriteResponse(w)
+				return
+			}
+		}
 	}
 
 	if body.FillBots || rm.WireMode == "online_mixed" || rm.RequestedBots > 0 {

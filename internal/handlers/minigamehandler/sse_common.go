@@ -36,6 +36,13 @@ type roomClosedSSEPayload struct {
 	Reason string `json:"reason"`
 }
 
+// roomKickedSSEPayload is emitted on event: room_kicked whenever the host kicks a seated player.
+type roomKickedSSEPayload struct {
+	RoomID        string `json:"roomId"`
+	KickedActorID string `json:"kickedActorId"`
+	Reason        string `json:"reason"`
+}
+
 type sseLifecycleHooks struct {
 	notFoundMessage string
 	onConnect       func() bool
@@ -91,9 +98,16 @@ func isClosed(ch <-chan struct{}) bool {
 	}
 }
 
-// publishMinigameWakeup publishes a lightweight, zero-secret room wake-up event over RealtimeHub.
-// Each SSE subscriber projects its own viewer-scoped snapshot on wake-up.
+// publishMinigameWakeup publishes a lightweight, zero-secret room wake-up event over RealtimeHub
+// and notifies arcade-wide lobby summary subscribers.
 func publishMinigameWakeup(st *state.AppState, roomID uuid.UUID, version int64, kind string, rematchRoomID string) {
+	publishMinigameWakeupQuiet(st, roomID, version, kind, rematchRoomID)
+	notifyLobbyChanged(st)
+}
+
+// publishMinigameWakeupQuiet publishes a room wake-up without nudging arcade-wide lobby SSE
+// subscribers (used for high-frequency in-match simulation ticks such as Bomber 12Hz ticks).
+func publishMinigameWakeupQuiet(st *state.AppState, roomID uuid.UUID, version int64, kind string, rematchRoomID string) {
 	if st == nil || st.Realtime == nil {
 		return
 	}
@@ -109,19 +123,37 @@ func publishMinigameWakeup(st *state.AppState, roomID uuid.UUID, version int64, 
 	})
 }
 
+// publishMinigameRoomKicked notifies all active SSE streams for roomID that kickedActorID was removed,
+// triggering an event: room_kicked frame followed by the updated room state_update snapshot.
+func publishMinigameRoomKicked(st *state.AppState, roomID uuid.UUID, version int64, kickedActorID, reason string) {
+	if st != nil && st.Realtime != nil {
+		if reason == "" {
+			reason = "Chủ phòng đã mời bạn rời phòng"
+		}
+		st.Realtime.PublishMinigameRoom(realtime.MinigameRoomEvent{
+			RoomID:        roomID,
+			Kind:          "room_kicked",
+			Version:       version,
+			KickedActorID: kickedActorID,
+			Reason:        reason,
+		})
+	}
+	notifyLobbyChanged(st)
+}
+
 // publishMinigameRoomClosed notifies all active SSE streams for roomID that the room closed.
 func publishMinigameRoomClosed(st *state.AppState, roomID uuid.UUID, reason string) {
-	if st == nil || st.Realtime == nil {
-		return
+	if st != nil && st.Realtime != nil {
+		if reason == "" {
+			reason = "deleted"
+		}
+		st.Realtime.PublishMinigameRoom(realtime.MinigameRoomEvent{
+			RoomID: roomID,
+			Kind:   "room_closed",
+			Reason: reason,
+		})
 	}
-	if reason == "" {
-		reason = "deleted"
-	}
-	st.Realtime.PublishMinigameRoom(realtime.MinigameRoomEvent{
-		RoomID: roomID,
-		Kind:   "room_closed",
-		Reason: reason,
-	})
+	notifyLobbyChanged(st)
 }
 
 func writeProjectedSSELoop[S any](
@@ -184,6 +216,7 @@ func writeProjectedSSELoop[S any](
 		closedReason := ""
 		emitKind := ""
 		rematchID := ""
+		var kickedEvents []roomKickedSSEPayload
 
 		for {
 			if isClosed(shutdownCh) || ctx.Err() != nil {
@@ -201,6 +234,22 @@ func writeProjectedSSELoop[S any](
 				closedSeen = true
 				if ev.Reason != "" {
 					closedReason = ev.Reason
+				}
+				continue
+			}
+			if ev.Kind == "room_kicked" {
+				reason := ev.Reason
+				if reason == "" {
+					reason = "Chủ phòng đã mời bạn rời phòng"
+				}
+				kickedEvents = append(kickedEvents, roomKickedSSEPayload{
+					RoomID:        roomID,
+					KickedActorID: ev.KickedActorID,
+					Reason:        reason,
+				})
+				needEmit = true
+				if emitKind != "rematch" {
+					emitKind = "state_update"
 				}
 				continue
 			}
@@ -225,6 +274,15 @@ func writeProjectedSSELoop[S any](
 				needEmit = true
 				if emitKind != "rematch" {
 					emitKind = "state_update"
+				}
+			}
+		}
+
+		for _, ke := range kickedEvents {
+			encodedKick, encErr := apperr.MarshalJSONNoEscape(ke)
+			if encErr == nil {
+				if err := writeMinigameSSEEvent(w, flush, "room_kicked", string(encodedKick)); err != nil {
+					return false
 				}
 			}
 		}

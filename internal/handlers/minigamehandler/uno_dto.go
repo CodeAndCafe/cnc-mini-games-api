@@ -10,20 +10,21 @@ import (
 
 // UnoRoomPlayerSummaryDTO represents one seated player in a UNO lobby or match.
 type UnoRoomPlayerSummaryDTO struct {
-	ID           string           `json:"id"`
-	SeatIndex    int              `json:"seatIndex"`
-	PlayerType   uno.PlayerType   `json:"playerType"`
-	PlayerID     *string          `json:"playerId"`
-	DisplayName  string           `json:"displayName"`
-	Username     *string          `json:"username,omitempty"`
-	AvatarURL    *string          `json:"avatarUrl,omitempty"`
-	AvatarSeed   *string          `json:"avatarSeed,omitempty"`
-	AvatarID     uno.AvatarID     `json:"avatarId"`
-	IsHost       bool             `json:"isHost"`
-	IsAI         bool             `json:"isAi"`
-	AIDifficulty uno.AIDifficulty `json:"aiDifficulty,omitempty"`
-	Ready        bool             `json:"ready"`
-	Connected    bool             `json:"connected"`
+	ID            string           `json:"id"`
+	SeatIndex     int              `json:"seatIndex"`
+	PlayerType    uno.PlayerType   `json:"playerType"`
+	PlayerID      *string          `json:"playerId"`
+	DisplayName   string           `json:"displayName"`
+	Username      *string          `json:"username,omitempty"`
+	AvatarURL     *string          `json:"avatarUrl,omitempty"`
+	AvatarSeed    *string          `json:"avatarSeed,omitempty"`
+	AvatarID      uno.AvatarID     `json:"avatarId"`
+	IsHost        bool             `json:"isHost"`
+	IsAI          bool             `json:"isAi"`
+	AIDifficulty  uno.AIDifficulty `json:"aiDifficulty,omitempty"`
+	Ready         bool             `json:"ready"`
+	Connected     bool             `json:"connected"`
+	IsBotTakeover bool             `json:"isBotTakeover,omitempty"`
 }
 
 // UnoRoomSnapshotDTO is the strictly viewer-projected UNO room + game snapshot.
@@ -39,6 +40,7 @@ type UnoRoomSnapshotDTO struct {
 	TableTheme     uno.TableTheme                `json:"tableTheme"`
 	MaxPlayers     int                           `json:"maxPlayers"`
 	IsPrivate      bool                          `json:"isPrivate"`
+	HasPassword    bool                          `json:"hasPassword"`
 	IsSoloAI       bool                          `json:"isSoloAi"`
 	RequestedAI    int                           `json:"requestedAi"`
 	AIDifficulty   uno.AIDifficulty              `json:"aiDifficulty"`

@@ -118,6 +118,7 @@ type createUnoRoomRequest struct {
 	TableTheme     string           `json:"tableTheme,omitempty"`
 	AvatarID       string           `json:"avatarId,omitempty"`
 	IsPrivate      bool             `json:"isPrivate,omitempty"`
+	Password       string           `json:"password,omitempty"`
 	IsSoloAI       bool             `json:"isSoloAi,omitempty"`
 	AICount        *int             `json:"aiCount,omitempty"`
 	AIDifficulty   string           `json:"aiDifficulty,omitempty"`
@@ -229,6 +230,7 @@ func createUnoRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 		TableTheme:   theme,
 		MaxPlayers:   maxPlayers,
 		IsPrivate:    body.IsPrivate,
+		Password:     sanitizeRoomPassword(body.Password),
 		IsSoloAI:     body.IsSoloAI,
 		RequestedAI:  requestedAI,
 		AIDifficulty: diff,
@@ -331,6 +333,7 @@ func getUnoRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 
 type joinUnoRoomRequest struct {
 	AvatarID string `json:"avatarId,omitempty"`
+	Password string `json:"password,omitempty"`
 }
 
 // POST /api/minigames/uno/rooms/{id}/join
@@ -365,7 +368,9 @@ func joinUnoRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 	for i := range rm.Players {
 		if rm.Players[i].ID == callerID {
 			reconnected := rm.touchSeatedPlayerLocked(callerID, now)
-			rm.Players[i].Connected = true
+			if !rm.Players[i].IsAI {
+				rm.Players[i].Connected = true
+			}
 			snap := rm.snapshotLocked(callerID)
 			ver := rm.Version
 			rm.mu.Unlock()
@@ -380,6 +385,11 @@ func joinUnoRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 	if rm.Status != "waiting" {
 		rm.mu.Unlock()
 		apperr.StatusMessage(http.StatusConflict, "Phòng chơi UNO đã bắt đầu hoặc đã kết thúc").WriteResponse(w)
+		return
+	}
+	if !checkRoomPasswordLocked(rm.Password, body.Password) {
+		rm.mu.Unlock()
+		writeLobbyErrorJSON(w, http.StatusForbidden, wrongRoomPasswordMsg)
 		return
 	}
 	if len(rm.Players) >= rm.MaxPlayers {
@@ -417,16 +427,20 @@ func joinUnoRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 }
 
 type configUnoRoomRequest struct {
+	Name           *string          `json:"name,omitempty"`
 	Mode           string           `json:"mode,omitempty"`
 	Rules          *uno.RulesConfig `json:"rules,omitempty"`
 	MaxPlayers     *int             `json:"maxPlayers,omitempty"`
 	TableTheme     string           `json:"tableTheme,omitempty"`
 	AvatarID       string           `json:"avatarId,omitempty"`
 	AIDifficulty   string           `json:"aiDifficulty,omitempty"`
+	BotDifficulty  string           `json:"botDifficulty,omitempty"`
 	AICount        *int             `json:"aiCount,omitempty"`
 	TargetScore    *int             `json:"targetScore,omitempty"`
 	TurnTimeoutSec *int             `json:"turnTimeoutSec,omitempty"`
 	IsPrivate      *bool            `json:"isPrivate,omitempty"`
+	Password       *string          `json:"password,omitempty"`
+	ClearPassword  bool             `json:"clearPassword,omitempty"`
 	Ready          *bool            `json:"ready,omitempty"`
 }
 
@@ -490,6 +504,11 @@ func updateUnoRoomConfig(w http.ResponseWriter, r *http.Request, st *state.AppSt
 
 	// Host-only lobby settings.
 	if rm.HostActorID == callerID {
+		applyHostLobbyFields(
+			&rm.Name, &rm.IsPrivate, &rm.Password, &rm.MaxPlayers,
+			len(rm.Players), uno.MinPlayers, uno.MaxPlayers,
+			body.Name, body.IsPrivate, body.Password, body.ClearPassword, body.MaxPlayers,
+		)
 		rules := rm.Rules
 		modeChanged := false
 		if mRaw := strings.ToLower(strings.TrimSpace(body.Mode)); mRaw != "" {
@@ -524,22 +543,12 @@ func updateUnoRoomConfig(w http.ResponseWriter, r *http.Request, st *state.AppSt
 			rm.TableTheme = uno.DefaultTableThemeForMode(rm.Mode)
 		}
 
-		if body.MaxPlayers != nil {
-			mp := *body.MaxPlayers
-			if mp < uno.MinPlayers {
-				mp = uno.MinPlayers
-			}
-			if mp > uno.MaxPlayers {
-				mp = uno.MaxPlayers
-			}
-			if mp >= len(rm.Players) {
-				rm.MaxPlayers = mp
-			}
+		dRaw := strings.ToLower(strings.TrimSpace(body.AIDifficulty))
+		if dRaw == "" {
+			dRaw = strings.ToLower(strings.TrimSpace(body.BotDifficulty))
 		}
-		if dRaw := strings.ToLower(strings.TrimSpace(body.AIDifficulty)); dRaw != "" {
-			if uno.IsValidDifficulty(uno.AIDifficulty(dRaw)) {
-				rm.AIDifficulty = uno.AIDifficulty(dRaw)
-			}
+		if dRaw != "" && uno.IsValidDifficulty(uno.AIDifficulty(dRaw)) {
+			rm.AIDifficulty = uno.AIDifficulty(dRaw)
 		}
 		if body.AICount != nil {
 			ai := *body.AICount
@@ -550,9 +559,6 @@ func updateUnoRoomConfig(w http.ResponseWriter, r *http.Request, st *state.AppSt
 				ai = rm.MaxPlayers - 1
 			}
 			rm.RequestedAI = ai
-		}
-		if body.IsPrivate != nil {
-			rm.IsPrivate = *body.IsPrivate
 		}
 	}
 
@@ -568,8 +574,9 @@ func updateUnoRoomConfig(w http.ResponseWriter, r *http.Request, st *state.AppSt
 }
 
 type startUnoRoomRequest struct {
-	FillAI   bool `json:"fillAi,omitempty"`
-	FillBots bool `json:"fillBots,omitempty"`
+	FillAI          bool `json:"fillAi,omitempty"`
+	FillBots        bool `json:"fillBots,omitempty"`
+	RequireAllReady bool `json:"requireAllReady,omitempty"`
 }
 
 // POST /api/minigames/uno/rooms/{id}/start
@@ -609,6 +616,15 @@ func startUnoRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 		rm.mu.Unlock()
 		apperr.StatusMessage(http.StatusConflict, "Ván đấu UNO đã bắt đầu").WriteResponse(w)
 		return
+	}
+	if body.RequireAllReady {
+		for _, p := range rm.Players {
+			if !p.IsAI && !p.IsHost && !p.Ready {
+				rm.mu.Unlock()
+				apperr.StatusMessage(http.StatusConflict, "Chưa phải tất cả người chơi đều sẵn sàng").WriteResponse(w)
+				return
+			}
+		}
 	}
 
 	if body.FillAI || body.FillBots || len(rm.Players) < uno.MinPlayers {
@@ -669,7 +685,7 @@ func submitUnoAction(w http.ResponseWriter, r *http.Request, st *state.AppState)
 	}
 	seatIdx := -1
 	for i := range rm.Players {
-		if rm.Players[i].ID == callerID {
+		if rm.Players[i].ID == callerID && (!rm.Players[i].IsAI || rm.isDisconnectedBotTakeoverLocked(callerID)) {
 			seatIdx = i
 			break
 		}
@@ -679,7 +695,7 @@ func submitUnoAction(w http.ResponseWriter, r *http.Request, st *state.AppState)
 		apperr.StatusMessage(http.StatusForbidden, "Bạn không phải người chơi trong phòng UNO này").WriteResponse(w)
 		return
 	}
-	rm.touchSeatedPlayerLocked(callerID, now)
+	reconnected := rm.touchSeatedPlayerLocked(callerID, now)
 
 	// Lightweight cosmetic emote reaction: never mutates turn state, works in lobby or live game!
 	if payload.Action == uno.ActionSendEmote {
@@ -743,7 +759,11 @@ func submitUnoAction(w http.ResponseWriter, r *http.Request, st *state.AppState)
 	prevTurn := rm.Game.TurnNumber
 	prevIdx := rm.Game.CurrentPlayerIndex
 	if err := rm.Game.ApplyAction(callerID, payload); err != nil {
+		ver := rm.Version
 		rm.mu.Unlock()
+		if reconnected {
+			publishUnoRoomUpdate(st, rm.ID, ver, "state_changed")
+		}
 		mapUnoEngineError(err).WriteResponse(w)
 		return
 	}
@@ -793,7 +813,7 @@ func stepUnoAI(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 	}
 	isMember := false
 	for _, p := range rm.Players {
-		if p.ID == callerID {
+		if p.ID == callerID && (!p.IsAI || rm.isDisconnectedBotTakeoverLocked(callerID)) {
 			isMember = true
 			break
 		}
@@ -810,7 +830,11 @@ func stepUnoAI(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 	prevIdx := rm.Game.CurrentPlayerIndex
 	acted, err := rm.Game.StepAI()
 	if err != nil {
+		ver := rm.Version
 		rm.mu.Unlock()
+		if reconnected {
+			publishUnoRoomUpdate(st, rm.ID, ver, "state_changed")
+		}
 		mapUnoEngineError(err).WriteResponse(w)
 		return
 	}

@@ -117,6 +117,7 @@ type createKittensRoomRequest struct {
 	TableTheme     string `json:"tableTheme,omitempty"`
 	AvatarID       string `json:"avatarId,omitempty"`
 	IsPrivate      bool   `json:"isPrivate,omitempty"`
+	Password       string `json:"password,omitempty"`
 	IsSoloAI       bool   `json:"isSoloAi,omitempty"`
 	AICount        *int   `json:"aiCount,omitempty"`
 	AIDifficulty   string `json:"aiDifficulty,omitempty"`
@@ -220,6 +221,7 @@ func createKittensRoom(w http.ResponseWriter, r *http.Request, st *state.AppStat
 		TurnTimeoutSec: timeoutSec,
 		NopeWindowMs:   nopeMs,
 		IsPrivate:      body.IsPrivate,
+		Password:       sanitizeRoomPassword(body.Password),
 		IsSoloAI:       body.IsSoloAI,
 		RequestedAI:    requestedAI,
 		AIDifficulty:   diff,
@@ -322,6 +324,7 @@ func getKittensRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) 
 
 type joinKittensRoomRequest struct {
 	AvatarID string `json:"avatarId,omitempty"`
+	Password string `json:"password,omitempty"`
 }
 
 // POST /api/minigames/kittens/rooms/{id}/join
@@ -356,7 +359,9 @@ func joinKittensRoom(w http.ResponseWriter, r *http.Request, st *state.AppState)
 	for i := range rm.Players {
 		if rm.Players[i].ID == callerID {
 			reconnected := rm.touchSeatedPlayerLocked(callerID, now)
-			rm.Players[i].Connected = true
+			if !rm.Players[i].IsAI {
+				rm.Players[i].Connected = true
+			}
 			snap := rm.snapshotLocked(callerID)
 			ver := rm.Version
 			rm.mu.Unlock()
@@ -371,6 +376,11 @@ func joinKittensRoom(w http.ResponseWriter, r *http.Request, st *state.AppState)
 	if rm.Status != "waiting" {
 		rm.mu.Unlock()
 		apperr.StatusMessage(http.StatusConflict, "Phòng chơi Mèo Nổ đã bắt đầu hoặc đã kết thúc").WriteResponse(w)
+		return
+	}
+	if !checkRoomPasswordLocked(rm.Password, body.Password) {
+		rm.mu.Unlock()
+		writeLobbyErrorJSON(w, http.StatusForbidden, wrongRoomPasswordMsg)
 		return
 	}
 	if len(rm.Players) >= rm.MaxPlayers {
@@ -408,16 +418,20 @@ func joinKittensRoom(w http.ResponseWriter, r *http.Request, st *state.AppState)
 }
 
 type configKittensRoomRequest struct {
-	Mode           string `json:"mode,omitempty"`
-	MaxPlayers     *int   `json:"maxPlayers,omitempty"`
-	TableTheme     string `json:"tableTheme,omitempty"`
-	AvatarID       string `json:"avatarId,omitempty"`
-	AIDifficulty   string `json:"aiDifficulty,omitempty"`
-	AICount        *int   `json:"aiCount,omitempty"`
-	TurnTimeoutSec *int   `json:"turnTimeoutSec,omitempty"`
-	NopeWindowMs   *int   `json:"nopeWindowMs,omitempty"`
-	IsPrivate      *bool  `json:"isPrivate,omitempty"`
-	Ready          *bool  `json:"ready,omitempty"`
+	Name           *string `json:"name,omitempty"`
+	Mode           string  `json:"mode,omitempty"`
+	MaxPlayers     *int    `json:"maxPlayers,omitempty"`
+	TableTheme     string  `json:"tableTheme,omitempty"`
+	AvatarID       string  `json:"avatarId,omitempty"`
+	AIDifficulty   string  `json:"aiDifficulty,omitempty"`
+	BotDifficulty  string  `json:"botDifficulty,omitempty"`
+	AICount        *int    `json:"aiCount,omitempty"`
+	TurnTimeoutSec *int    `json:"turnTimeoutSec,omitempty"`
+	NopeWindowMs   *int    `json:"nopeWindowMs,omitempty"`
+	IsPrivate      *bool   `json:"isPrivate,omitempty"`
+	Password       *string `json:"password,omitempty"`
+	ClearPassword  bool    `json:"clearPassword,omitempty"`
+	Ready          *bool   `json:"ready,omitempty"`
 }
 
 // POST /api/minigames/kittens/rooms/{id}/config
@@ -480,6 +494,11 @@ func updateKittensRoomConfig(w http.ResponseWriter, r *http.Request, st *state.A
 
 	// Host-only lobby settings.
 	if rm.HostActorID == callerID {
+		applyHostLobbyFields(
+			&rm.Name, &rm.IsPrivate, &rm.Password, &rm.MaxPlayers,
+			len(rm.Players), kittens.MinPlayers, kittens.MaxPlayers,
+			body.Name, body.IsPrivate, body.Password, body.ClearPassword, body.MaxPlayers,
+		)
 		modeChanged := false
 		if mRaw := strings.ToLower(strings.TrimSpace(body.Mode)); mRaw != "" {
 			if m := kittens.Mode(mRaw); kittens.IsValidMode(m) && m != rm.Mode {
@@ -494,22 +513,12 @@ func updateKittensRoomConfig(w http.ResponseWriter, r *http.Request, st *state.A
 		} else if modeChanged {
 			rm.TableTheme = kittens.DefaultTableThemeForMode(rm.Mode)
 		}
-		if body.MaxPlayers != nil {
-			mp := *body.MaxPlayers
-			if mp < kittens.MinPlayers {
-				mp = kittens.MinPlayers
-			}
-			if mp > kittens.MaxPlayers {
-				mp = kittens.MaxPlayers
-			}
-			if mp >= len(rm.Players) {
-				rm.MaxPlayers = mp
-			}
+		dRaw := strings.ToLower(strings.TrimSpace(body.AIDifficulty))
+		if dRaw == "" {
+			dRaw = strings.ToLower(strings.TrimSpace(body.BotDifficulty))
 		}
-		if dRaw := strings.ToLower(strings.TrimSpace(body.AIDifficulty)); dRaw != "" {
-			if kittens.IsValidDifficulty(kittens.AIDifficulty(dRaw)) {
-				rm.AIDifficulty = kittens.AIDifficulty(dRaw)
-			}
+		if dRaw != "" && kittens.IsValidDifficulty(kittens.AIDifficulty(dRaw)) {
+			rm.AIDifficulty = kittens.AIDifficulty(dRaw)
 		}
 		if body.AICount != nil {
 			ai := *body.AICount
@@ -527,9 +536,6 @@ func updateKittensRoomConfig(w http.ResponseWriter, r *http.Request, st *state.A
 		if body.NopeWindowMs != nil {
 			rm.NopeWindowMs = kittens.NormalizeNopeWindowMs(*body.NopeWindowMs)
 		}
-		if body.IsPrivate != nil {
-			rm.IsPrivate = *body.IsPrivate
-		}
 	}
 
 	rm.Version++
@@ -544,8 +550,9 @@ func updateKittensRoomConfig(w http.ResponseWriter, r *http.Request, st *state.A
 }
 
 type startKittensRoomRequest struct {
-	FillAI   bool `json:"fillAi,omitempty"`
-	FillBots bool `json:"fillBots,omitempty"`
+	FillAI          bool `json:"fillAi,omitempty"`
+	FillBots        bool `json:"fillBots,omitempty"`
+	RequireAllReady bool `json:"requireAllReady,omitempty"`
 }
 
 // POST /api/minigames/kittens/rooms/{id}/start
@@ -585,6 +592,15 @@ func startKittensRoom(w http.ResponseWriter, r *http.Request, st *state.AppState
 		rm.mu.Unlock()
 		apperr.StatusMessage(http.StatusConflict, "Ván đấu Mèo Nổ đã bắt đầu").WriteResponse(w)
 		return
+	}
+	if body.RequireAllReady {
+		for _, p := range rm.Players {
+			if !p.IsAI && !p.IsHost && !p.Ready {
+				rm.mu.Unlock()
+				apperr.StatusMessage(http.StatusConflict, "Chưa phải tất cả người chơi đều sẵn sàng").WriteResponse(w)
+				return
+			}
+		}
 	}
 
 	if body.FillAI || body.FillBots || len(rm.Players) < kittens.MinPlayers {
@@ -645,7 +661,7 @@ func submitKittensAction(w http.ResponseWriter, r *http.Request, st *state.AppSt
 	}
 	seatIdx := -1
 	for i := range rm.Players {
-		if rm.Players[i].ID == callerID {
+		if rm.Players[i].ID == callerID && (!rm.Players[i].IsAI || rm.isDisconnectedBotTakeoverLocked(callerID)) {
 			seatIdx = i
 			break
 		}
@@ -655,7 +671,7 @@ func submitKittensAction(w http.ResponseWriter, r *http.Request, st *state.AppSt
 		apperr.StatusMessage(http.StatusForbidden, "Bạn không phải người chơi trong phòng Mèo Nổ này").WriteResponse(w)
 		return
 	}
-	rm.touchSeatedPlayerLocked(callerID, now)
+	reconnected := rm.touchSeatedPlayerLocked(callerID, now)
 
 	// Lightweight cosmetic emote reaction: never mutates turn state, works in lobby or live match.
 	if payload.Action == kittens.ActionSendEmote {
@@ -704,7 +720,11 @@ func submitKittensAction(w http.ResponseWriter, r *http.Request, st *state.AppSt
 	prevTurn := rm.Game.TurnNumber
 	prevIdx := rm.Game.CurrentPlayerIndex
 	if err := rm.Game.ApplyAction(callerID, payload); err != nil {
+		ver := rm.Version
 		rm.mu.Unlock()
+		if reconnected {
+			publishKittensRoomUpdate(st, rm.ID, ver, "state_changed")
+		}
 		mapKittensEngineError(err).WriteResponse(w)
 		return
 	}
@@ -754,7 +774,7 @@ func stepKittensAI(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 	}
 	isMember := false
 	for _, p := range rm.Players {
-		if p.ID == callerID {
+		if p.ID == callerID && (!p.IsAI || rm.isDisconnectedBotTakeoverLocked(callerID)) {
 			isMember = true
 			break
 		}
@@ -771,7 +791,11 @@ func stepKittensAI(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 	prevIdx := rm.Game.CurrentPlayerIndex
 	acted, err := rm.Game.StepAI()
 	if err != nil {
+		ver := rm.Version
 		rm.mu.Unlock()
+		if reconnected {
+			publishKittensRoomUpdate(st, rm.ID, ver, "state_changed")
+		}
 		mapKittensEngineError(err).WriteResponse(w)
 		return
 	}

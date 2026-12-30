@@ -31,36 +31,38 @@ var unoBotNames = []string{
 }
 
 type unoRoom struct {
-	mu             sync.RWMutex
-	ID             uuid.UUID
-	Code           string
-	Name           string
-	HostActorID    string
-	Status         string // "waiting" | "playing" | "finished"
-	Mode           uno.Mode
-	Rules          uno.RulesConfig
-	TableTheme     uno.TableTheme
-	MaxPlayers     int
-	IsPrivate      bool
-	IsSoloAI       bool
-	RequestedAI    int
-	AIDifficulty   uno.AIDifficulty
-	Players        []UnoRoomPlayerSummaryDTO
-	Game           *uno.GameState
-	LastEmote      *uno.EmoteEvent
-	EmoteSeq       int64
-	RematchRoomID  *uuid.UUID
-	VerifiedResult *verifier.VerifiedMatchResult
-	Version        int64
-	MatchPersisted bool
-	presence       roomPresence
-	closed         bool
-	closedReason   string
-	CreatedAt      time.Time
-	StartedAt      time.Time
-	TurnStartedAt  time.Time
-	UpdatedAt      time.Time
-	FinishedAt     *time.Time
+	mu                    sync.RWMutex
+	ID                    uuid.UUID
+	Code                  string
+	Name                  string
+	HostActorID           string
+	Status                string // "waiting" | "playing" | "finished"
+	Mode                  uno.Mode
+	Rules                 uno.RulesConfig
+	TableTheme            uno.TableTheme
+	MaxPlayers            int
+	IsPrivate             bool
+	Password              string
+	IsSoloAI              bool
+	RequestedAI           int
+	AIDifficulty          uno.AIDifficulty
+	Players               []UnoRoomPlayerSummaryDTO
+	Game                  *uno.GameState
+	LastEmote             *uno.EmoteEvent
+	EmoteSeq              int64
+	RematchRoomID         *uuid.UUID
+	VerifiedResult        *verifier.VerifiedMatchResult
+	Version               int64
+	MatchPersisted        bool
+	presence              roomPresence
+	disconnectedBotOrigin map[string]uno.PlayerType
+	closed                bool
+	closedReason          string
+	CreatedAt             time.Time
+	StartedAt             time.Time
+	TurnStartedAt         time.Time
+	UpdatedAt             time.Time
+	FinishedAt            *time.Time
 }
 
 // SnapshotForViewer safely takes a read lock and returns a strictly viewer-projected snapshot.
@@ -77,7 +79,7 @@ func (rm *unoRoom) snapshotLocked(viewerActorID string) UnoRoomSnapshotDTO {
 	var myID *string
 	if viewerActorID != "" {
 		for _, p := range rm.Players {
-			if p.ID == viewerActorID {
+			if p.ID == viewerActorID && (!p.IsAI || rm.isDisconnectedBotTakeoverLocked(viewerActorID)) {
 				cp := viewerActorID
 				myID = &cp
 				break
@@ -124,6 +126,7 @@ func (rm *unoRoom) snapshotLocked(viewerActorID string) UnoRoomSnapshotDTO {
 		TableTheme:     rm.TableTheme,
 		MaxPlayers:     rm.MaxPlayers,
 		IsPrivate:      rm.IsPrivate,
+		HasPassword:    rm.Password != "",
 		IsSoloAI:       rm.IsSoloAI,
 		RequestedAI:    rm.RequestedAI,
 		AIDifficulty:   rm.AIDifficulty,
@@ -208,12 +211,12 @@ func (m *UnoRoomManager) listPublicRooms(caller *CallerIdentity) []UnoRoomSnapsh
 			continue
 		}
 		include := false
-		if rm.Status == "waiting" && !rm.IsPrivate {
+		if rm.Status == "waiting" && !rm.IsPrivate && !rm.IsSoloAI {
 			include = true
 		} else if callerID != "" {
 			for _, p := range rm.Players {
 				if p.ID == callerID {
-					if p.IsAI || (rm.Status == "finished" && !p.Connected) {
+					if (p.IsAI && !rm.isDisconnectedBotTakeoverLocked(callerID)) || (rm.Status == "finished" && !p.Connected) {
 						break
 					}
 					include = true

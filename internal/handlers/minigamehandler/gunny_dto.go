@@ -26,6 +26,7 @@ type GunnyRoomPlayerSummaryDTO struct {
 	BotDifficulty gunny.BotDifficulty `json:"botDifficulty,omitempty"`
 	Ready         bool                `json:"ready"`
 	Connected     bool                `json:"connected"`
+	IsBotTakeover bool                `json:"isBotTakeover,omitempty"`
 }
 
 // GunnyActorStatusesDTO matches web/mobile GunnyActorStatuses wire schema.
@@ -166,6 +167,7 @@ type GunnyGameStateDTO struct {
 type GunnyRoomSnapshotDTO struct {
 	ID             string                        `json:"id"`
 	RoomCode       string                        `json:"roomCode"`
+	Name           string                        `json:"name"`
 	Status         string                        `json:"status"` // "waiting" | "playing" | "finished"
 	Mode           gunny.GameMode                `json:"mode"`
 	PvPFormat      gunny.PvPFormat               `json:"pvpFormat,omitempty"`
@@ -177,6 +179,7 @@ type GunnyRoomSnapshotDTO struct {
 	MaxPlayers     int                           `json:"maxPlayers"`
 	BotDifficulty  gunny.BotDifficulty           `json:"botDifficulty"`
 	IsPrivate      bool                          `json:"isPrivate"`
+	HasPassword    bool                          `json:"hasPassword"`
 	HostActorID    string                        `json:"hostActorId"`
 	IsHost         bool                          `json:"isHost"`
 	MyActorID      *string                       `json:"myActorId,omitempty"`

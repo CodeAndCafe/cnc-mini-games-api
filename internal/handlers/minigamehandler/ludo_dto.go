@@ -25,6 +25,7 @@ type LudoRoomPlayerSummaryDTO struct {
 	BotDifficulty ludo.AIDifficulty `json:"botDifficulty,omitempty"`
 	Ready         bool              `json:"ready"`
 	Connected     bool              `json:"connected"`
+	IsBotTakeover bool              `json:"isBotTakeover,omitempty"`
 }
 
 // LudoRoomSnapshotDTO is the viewer-projected Co Ca Ngua room and match snapshot.
@@ -37,6 +38,7 @@ type LudoRoomSnapshotDTO struct {
 	BoardTheme     ludo.BoardTheme               `json:"boardTheme"`
 	MaxPlayers     int                           `json:"maxPlayers"`
 	IsPrivate      bool                          `json:"isPrivate"`
+	HasPassword    bool                          `json:"hasPassword"`
 	IsSoloAI       bool                          `json:"isSoloAi"`
 	RequestedAI    int                           `json:"requestedAi"`
 	AIDifficulty   ludo.AIDifficulty             `json:"aiDifficulty"`

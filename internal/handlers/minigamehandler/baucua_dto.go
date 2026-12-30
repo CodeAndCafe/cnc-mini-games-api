@@ -24,6 +24,7 @@ type BauCuaRoomPlayerSummaryDTO struct {
 	BotDifficulty baucua.AIDifficulty `json:"botDifficulty,omitempty"`
 	Ready         bool                `json:"ready"`
 	Connected     bool                `json:"connected"`
+	IsBotTakeover bool                `json:"isBotTakeover,omitempty"`
 }
 
 // BauCuaRoomSnapshotDTO is the viewer-projected Bau Cua 3D room and match snapshot.
@@ -35,6 +36,7 @@ type BauCuaRoomSnapshotDTO struct {
 	Mode           baucua.Mode                   `json:"mode"`
 	MaxPlayers     int                           `json:"maxPlayers"`
 	IsPrivate      bool                          `json:"isPrivate"`
+	HasPassword    bool                          `json:"hasPassword"`
 	IsSoloAI       bool                          `json:"isSoloAi"`
 	BotFill        bool                          `json:"botFill"`
 	RequestedAI    int                           `json:"requestedAi"`

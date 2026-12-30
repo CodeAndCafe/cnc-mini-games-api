@@ -33,35 +33,37 @@ var bomberBotNames = []string{
 }
 
 type bomberRoom struct {
-	mu             sync.RWMutex
-	ID             uuid.UUID
-	Code           string
-	Name           string
-	HostActorID    string
-	Status         string // "waiting" | "playing" | "finished"
-	Mode           bomber.GameMode
-	MapID          bomber.MapID
-	MaxPlayers     int
-	IsPrivate      bool
-	IsSoloAI       bool
-	RequestedAI    int
-	AIDifficulty   bomber.AIDifficulty
-	Players        []BomberRoomPlayerSummaryDTO
-	Game           *bomber.GameState
-	LastEmote      *bomber.EmoteEvent
-	EmoteSeq       int64
-	RematchRoomID  *uuid.UUID
-	VerifiedResult *verifier.VerifiedMatchResult
-	Version        int64
-	MatchPersisted bool
-	presence       roomPresence
-	closed         bool
-	closedReason   string
-	tickCancel     context.CancelFunc
-	CreatedAt      time.Time
-	StartedAt      time.Time
-	UpdatedAt      time.Time
-	FinishedAt     *time.Time
+	mu                    sync.RWMutex
+	ID                    uuid.UUID
+	Code                  string
+	Name                  string
+	HostActorID           string
+	Status                string // "waiting" | "playing" | "finished"
+	Mode                  bomber.GameMode
+	MapID                 bomber.MapID
+	MaxPlayers            int
+	IsPrivate             bool
+	Password              string
+	IsSoloAI              bool
+	RequestedAI           int
+	AIDifficulty          bomber.AIDifficulty
+	Players               []BomberRoomPlayerSummaryDTO
+	Game                  *bomber.GameState
+	LastEmote             *bomber.EmoteEvent
+	EmoteSeq              int64
+	RematchRoomID         *uuid.UUID
+	VerifiedResult        *verifier.VerifiedMatchResult
+	Version               int64
+	MatchPersisted        bool
+	presence              roomPresence
+	disconnectedBotOrigin map[string]bomber.PlayerType
+	closed                bool
+	closedReason          string
+	tickCancel            context.CancelFunc
+	CreatedAt             time.Time
+	StartedAt             time.Time
+	UpdatedAt             time.Time
+	FinishedAt            *time.Time
 }
 
 func (rm *bomberRoom) SnapshotForViewer(viewerActorID string) BomberRoomSnapshotDTO {
@@ -77,7 +79,7 @@ func (rm *bomberRoom) snapshotLocked(viewerActorID string) BomberRoomSnapshotDTO
 	var myID *string
 	if viewerActorID != "" {
 		for _, p := range rm.Players {
-			if p.ID == viewerActorID {
+			if p.ID == viewerActorID && (!p.IsBot || rm.isDisconnectedBotTakeoverLocked(viewerActorID)) {
 				cp := viewerActorID
 				myID = &cp
 				break
@@ -119,6 +121,7 @@ func (rm *bomberRoom) snapshotLocked(viewerActorID string) BomberRoomSnapshotDTO
 		MapID:          rm.MapID,
 		MaxPlayers:     rm.MaxPlayers,
 		IsPrivate:      rm.IsPrivate,
+		HasPassword:    rm.Password != "",
 		IsSoloAI:       rm.IsSoloAI,
 		RequestedAI:    rm.RequestedAI,
 		AIDifficulty:   rm.AIDifficulty,
@@ -228,12 +231,12 @@ func (m *BomberRoomManager) listPublicRooms(viewer *CallerIdentity) []BomberRoom
 			continue
 		}
 		include := false
-		if rm.Status == "waiting" && !rm.IsPrivate {
+		if rm.Status == "waiting" && !rm.IsPrivate && !rm.IsSoloAI && rm.Mode != bomber.ModeAIBattle {
 			include = true
 		} else if viewerID != "" {
 			for _, p := range rm.Players {
 				if p.ID == viewerID {
-					if p.IsBot || (rm.Status == "finished" && !p.Connected) {
+					if (p.IsBot && !rm.isDisconnectedBotTakeoverLocked(viewerID)) || (rm.Status == "finished" && !p.Connected) {
 						break
 					}
 					include = true
@@ -307,11 +310,12 @@ func startBomberTickLoop(st *state.AppState, mgr *BomberRoomManager, rm *bomberR
 				roomID := rm.ID
 				rm.mu.Unlock()
 
-				if changed || finished {
-					publishMinigameWakeup(st, roomID, ver, "state_update", "")
-				}
 				if finished {
+					publishMinigameWakeup(st, roomID, ver, "state_update", "")
 					return
+				}
+				if changed {
+					publishMinigameWakeupQuiet(st, roomID, ver, "state_update", "")
 				}
 			}
 		}

@@ -25,6 +25,7 @@ type BomberRoomPlayerSummaryDTO struct {
 	BotDifficulty bomber.AIDifficulty `json:"botDifficulty,omitempty"`
 	Ready         bool                `json:"ready"`
 	Connected     bool                `json:"connected"`
+	IsBotTakeover bool                `json:"isBotTakeover,omitempty"`
 }
 
 // BomberRoomSnapshotDTO is the viewer-projected Bomber room and match snapshot.
@@ -37,6 +38,7 @@ type BomberRoomSnapshotDTO struct {
 	MapID          bomber.MapID                  `json:"mapId"`
 	MaxPlayers     int                           `json:"maxPlayers"`
 	IsPrivate      bool                          `json:"isPrivate"`
+	HasPassword    bool                          `json:"hasPassword"`
 	IsSoloAI       bool                          `json:"isSoloAi"`
 	RequestedAI    int                           `json:"requestedAi"`
 	AIDifficulty   bomber.AIDifficulty           `json:"aiDifficulty"`

@@ -6,9 +6,11 @@ import (
 	"strings"
 	"time"
 
+	"fmt"
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/apperr"
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/minigame/gunny"
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/models/base"
+	mgmodel "github.com/CodeAndCafe/cnc-mini-games-api/internal/models/minigame"
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/redisclient"
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/state"
 )
@@ -101,6 +103,7 @@ func listGunnyRooms(w http.ResponseWriter, r *http.Request, st *state.AppState) 
 }
 
 type createGunnyRoomRequest struct {
+	Name           string `json:"name,omitempty"`
 	Mode           string `json:"mode"`
 	PvPFormat      string `json:"pvpFormat,omitempty"`
 	PvEMode        string `json:"pveMode,omitempty"`
@@ -112,6 +115,7 @@ type createGunnyRoomRequest struct {
 	WeaponID       string `json:"weaponId"`
 	AvatarID       string `json:"avatarId"`
 	IsPrivate      bool   `json:"isPrivate,omitempty"`
+	Password       string `json:"password,omitempty"`
 	IncludeAllyBot bool   `json:"includeAllyBot,omitempty"`
 	AllyBotCount   int    `json:"allyBotCount,omitempty"`
 	AutoStart      *bool  `json:"autoStart,omitempty"`
@@ -230,11 +234,16 @@ func createGunnyRoom(w http.ResponseWriter, r *http.Request, st *state.AppState)
 	}
 	roomID := base.GenerateUUID()
 	code := mgr.allocateUniqueCodeLocked()
+	roomName := mgmodel.SanitizeGuestDisplayName(body.Name)
+	if roomName == "" {
+		roomName = fmt.Sprintf("Đấu Trường Gunny %s", code)
+	}
 	now := time.Now().UTC()
 
 	rm := &gunnyRoom{
 		ID:            roomID,
 		Code:          code,
+		Name:          roomName,
 		HostActorID:   hostID,
 		Status:        "waiting",
 		Mode:          mode,
@@ -246,6 +255,8 @@ func createGunnyRoom(w http.ResponseWriter, r *http.Request, st *state.AppState)
 		BossID:        bossID,
 		MaxPlayers:    maxPlayers,
 		IsPrivate:     body.IsPrivate,
+		IsSoloAI:      mode == gunny.ModeSoloPvP,
+		Password:      sanitizeRoomPassword(body.Password),
 		BotDifficulty: diff,
 		Players: []GunnyRoomPlayerSummaryDTO{{
 			ID:          hostID,
@@ -349,6 +360,7 @@ type joinGunnyRoomRequest struct {
 	WeaponID string `json:"weaponId,omitempty"`
 	AvatarID string `json:"avatarId,omitempty"`
 	Team     int    `json:"team,omitempty"`
+	Password string `json:"password,omitempty"`
 }
 
 // POST /api/minigames/gunny/rooms/{id}/join
@@ -383,7 +395,9 @@ func joinGunnyRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 	for i := range rm.Players {
 		if rm.Players[i].ID == callerID {
 			reconnected := rm.touchSeatedPlayerLocked(callerID, now)
-			rm.Players[i].Connected = true
+			if !rm.Players[i].IsBot {
+				rm.Players[i].Connected = true
+			}
 			snap := rm.snapshotLocked(callerID)
 			rm.mu.Unlock()
 			if reconnected {
@@ -396,6 +410,11 @@ func joinGunnyRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 	if rm.Status != "waiting" {
 		rm.mu.Unlock()
 		apperr.StatusMessage(http.StatusConflict, "Phòng đấu đã bắt đầu hoặc đã kết thúc").WriteResponse(w)
+		return
+	}
+	if !checkRoomPasswordLocked(rm.Password, body.Password) {
+		rm.mu.Unlock()
+		writeLobbyErrorJSON(w, http.StatusForbidden, wrongRoomPasswordMsg)
 		return
 	}
 	if len(rm.Players) >= rm.MaxPlayers {
@@ -449,15 +468,22 @@ func joinGunnyRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 }
 
 type updateGunnyLoadoutRequest struct {
-	WeaponID      string `json:"weaponId,omitempty"`
-	AvatarID      string `json:"avatarId,omitempty"`
-	MapID         string `json:"mapId,omitempty"`
-	BossID        string `json:"bossId,omitempty"`
-	PvEMode       string `json:"pveMode,omitempty"`
-	BossRushCount int    `json:"bossRushCount,omitempty"`
-	PvPFormat     string `json:"pvpFormat,omitempty"`
-	MaxPlayers    int    `json:"maxPlayers,omitempty"`
-	Team          int    `json:"team,omitempty"`
+	Name          *string `json:"name,omitempty"`
+	WeaponID      string  `json:"weaponId,omitempty"`
+	AvatarID      string  `json:"avatarId,omitempty"`
+	MapID         string  `json:"mapId,omitempty"`
+	BossID        string  `json:"bossId,omitempty"`
+	PvEMode       string  `json:"pveMode,omitempty"`
+	BossRushCount int     `json:"bossRushCount,omitempty"`
+	PvPFormat     string  `json:"pvpFormat,omitempty"`
+	MaxPlayers    int     `json:"maxPlayers,omitempty"`
+	Team          int     `json:"team,omitempty"`
+	IsPrivate     *bool   `json:"isPrivate,omitempty"`
+	Password      *string `json:"password,omitempty"`
+	ClearPassword bool    `json:"clearPassword,omitempty"`
+	BotDifficulty string  `json:"botDifficulty,omitempty"`
+	AIDifficulty  string  `json:"aiDifficulty,omitempty"`
+	Ready         *bool   `json:"ready,omitempty"`
 }
 
 // POST /api/minigames/gunny/rooms/{id}/loadout
@@ -521,7 +547,18 @@ func updateGunnyLoadout(w http.ResponseWriter, r *http.Request, st *state.AppSta
 	if (body.Team == 1 || body.Team == 2) && rm.Mode != gunny.ModeBossRaid && rm.PvPFormat != gunny.PvPFormatFFA {
 		rm.Players[seatIdx].Team = body.Team
 	}
+	if body.Ready != nil {
+		rm.Players[seatIdx].Ready = *body.Ready
+	}
 	if rm.HostActorID == callerID {
+		applyHostLobbyFields(&rm.Name, &rm.IsPrivate, &rm.Password, nil, len(rm.Players), 1, 4, body.Name, body.IsPrivate, body.Password, body.ClearPassword, nil)
+		rawDiff := strings.ToLower(strings.TrimSpace(body.BotDifficulty))
+		if rawDiff == "" {
+			rawDiff = strings.ToLower(strings.TrimSpace(body.AIDifficulty))
+		}
+		if d := gunny.BotDifficulty(rawDiff); d == gunny.BotEasy || d == gunny.BotMedium || d == gunny.BotHard {
+			rm.BotDifficulty = d
+		}
 		explicitMap := strings.ToLower(strings.TrimSpace(body.MapID))
 		if explicitMap != "" && gunny.IsValidMapID(gunny.MapID(explicitMap)) {
 			rm.MapID = gunny.MapID(explicitMap)
@@ -585,7 +622,8 @@ func updateGunnyLoadout(w http.ResponseWriter, r *http.Request, st *state.AppSta
 }
 
 type startGunnyRoomRequest struct {
-	FillBots bool `json:"fillBots,omitempty"`
+	FillBots        bool `json:"fillBots,omitempty"`
+	RequireAllReady bool `json:"requireAllReady,omitempty"`
 }
 
 // POST /api/minigames/gunny/rooms/{id}/start
@@ -625,6 +663,15 @@ func startGunnyRoom(w http.ResponseWriter, r *http.Request, st *state.AppState) 
 		rm.mu.Unlock()
 		apperr.StatusMessage(http.StatusConflict, "Trận đấu đã bắt đầu").WriteResponse(w)
 		return
+	}
+	if body.RequireAllReady {
+		for _, p := range rm.Players {
+			if !p.IsBot && !p.IsHost && !p.Ready {
+				rm.mu.Unlock()
+				apperr.StatusMessage(http.StatusConflict, "Chưa phải tất cả người chơi đều sẵn sàng").WriteResponse(w)
+				return
+			}
+		}
 	}
 
 	if body.FillBots || (rm.Mode != gunny.ModeBossRaid && len(rm.Players) < 2) {
@@ -680,7 +727,7 @@ func submitGunnyAction(w http.ResponseWriter, r *http.Request, st *state.AppStat
 	}
 	isMember := false
 	for _, p := range rm.Players {
-		if p.ID == callerID {
+		if p.ID == callerID && (!p.IsBot || rm.isDisconnectedBotTakeoverLocked(callerID)) {
 			isMember = true
 			break
 		}
@@ -692,7 +739,7 @@ func submitGunnyAction(w http.ResponseWriter, r *http.Request, st *state.AppStat
 	}
 
 	now := time.Now().UTC()
-	rm.touchSeatedPlayerLocked(callerID, now)
+	reconnected := rm.touchSeatedPlayerLocked(callerID, now)
 	turnStart := rm.TurnStartedAt
 	if turnStart.IsZero() {
 		turnStart = rm.StartedAt
@@ -708,7 +755,14 @@ func submitGunnyAction(w http.ResponseWriter, r *http.Request, st *state.AppStat
 	prevTurn := rm.Game.TurnNumber
 	prevActive := rm.Game.ActiveActorID
 	if err := rm.Game.ApplyAction(callerID, body.toEngineAction(serverTurnSecs)); err != nil {
+		var reclaimSnap GunnyRoomSnapshotDTO
+		if reconnected {
+			reclaimSnap = rm.snapshotLocked(callerID)
+		}
 		rm.mu.Unlock()
+		if reconnected {
+			publishGunnyRoomUpdate(st, reclaimSnap)
+		}
 		mapGunnyEngineError(err).WriteResponse(w)
 		return
 	}
@@ -756,7 +810,7 @@ func stepGunnyAI(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 	}
 	isMember := false
 	for _, p := range rm.Players {
-		if p.ID == callerID {
+		if p.ID == callerID && (!p.IsBot || rm.isDisconnectedBotTakeoverLocked(callerID)) {
 			isMember = true
 			break
 		}
@@ -773,7 +827,14 @@ func stepGunnyAI(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 	prevActive := rm.Game.ActiveActorID
 	acted, err := rm.Game.StepAI()
 	if err != nil {
+		var reclaimSnap GunnyRoomSnapshotDTO
+		if reconnected {
+			reclaimSnap = rm.snapshotLocked(callerID)
+		}
 		rm.mu.Unlock()
+		if reconnected {
+			publishGunnyRoomUpdate(st, reclaimSnap)
+		}
 		mapGunnyEngineError(err).WriteResponse(w)
 		return
 	}
