@@ -500,6 +500,43 @@ func ExecuteBossTurn(g *GameState, bossIdx int) {
 	g.LastShotReplay = replay
 }
 
+const (
+	minionTurnDelay      = 900
+	bomblingTriggerRange = 120
+)
+
+func nearestPlayerIdx(g *GameState, m *ActorState, players []int) int {
+	nearest, bestD := players[0], math.MaxFloat64
+	for _, pi := range players {
+		if d := math.Hypot(float64(g.Actors[pi].X-m.X), float64(g.Actors[pi].Y-m.Y)); d < bestD {
+			bestD, nearest = d, pi
+		}
+	}
+	return nearest
+}
+
+// bomblingIsStranded reports whether a Bombling can neither explode nor take a step towards
+// its target, for example at the edge of a chasm. Such turns would only make players wait.
+func bomblingIsStranded(g *GameState, m *ActorState) bool {
+	if m.Kind != ActorKindMinion || m.MinionKind != "bombling" {
+		return false
+	}
+	players := livingTeamPlayers(g, 1)
+	if len(players) == 0 {
+		return false
+	}
+	target := &g.Actors[nearestPlayerIdx(g, m, players)]
+	if math.Hypot(float64(target.X-m.X), float64(target.Y-m.Y)) <= bomblingTriggerRange {
+		return false
+	}
+	dir := -1
+	if target.X > m.X {
+		dir = 1
+	}
+	_, _, moved, fell := g.Terrain.FindNextWalkPoint(m.X, m.Y, dir)
+	return !moved || fell
+}
+
 // ExecuteMinionTurn moves a living minion toward nearest Team 1 player and attacks/detonates.
 func ExecuteMinionTurn(g *GameState, minionIdx int) {
 	m := &g.Actors[minionIdx]
@@ -509,15 +546,7 @@ func ExecuteMinionTurn(g *GameState, minionIdx int) {
 		return
 	}
 
-	targetIdx := players[0]
-	bestD := math.MaxFloat64
-	for _, pi := range players {
-		d := math.Hypot(float64(g.Actors[pi].X-m.X), float64(g.Actors[pi].Y-m.Y))
-		if d < bestD {
-			bestD = d
-			targetIdx = pi
-		}
-	}
+	targetIdx := nearestPlayerIdx(g, m, players)
 	target := &g.Actors[targetIdx]
 	dir := -1
 	if target.X > m.X {
@@ -557,7 +586,7 @@ func ExecuteMinionTurn(g *GameState, minionIdx int) {
 		BossEvents:  []BossEvent{},
 	}
 
-	if m.MinionKind == "bombling" && dist <= 120 {
+	if m.MinionKind == "bombling" && dist <= bomblingTriggerRange {
 		detDmg := m.BaseDamage
 		if detDmg < 240 {
 			detDmg = 240
@@ -617,7 +646,7 @@ func ExecuteMinionTurn(g *GameState, minionIdx int) {
 			fmt.Sprintf("Bom Cảm Tử phát nổ (-%d HP)!", detDmg),
 			fmt.Sprintf("Bombling detonated (-%d HP)!", detDmg))
 		g.LastShotReplay = replay
-		m.Delay += 900
+		m.Delay += minionTurnDelay
 		return
 	}
 
@@ -641,7 +670,7 @@ func ExecuteMinionTurn(g *GameState, minionIdx int) {
 			fmt.Sprintf("%s tấn công cận chiến %s (-%d HP)!", m.DisplayName, target.DisplayName, hr.Damage),
 			fmt.Sprintf("%s melee attacked %s (-%d HP)!", m.DisplayName, target.DisplayName, hr.Damage))
 		g.LastShotReplay = replay
-		m.Delay += 900
+		m.Delay += minionTurnDelay
 		return
 	}
 
@@ -660,7 +689,7 @@ func ExecuteMinionTurn(g *GameState, minionIdx int) {
 		})
 		g.LastShotReplay = replay
 	}
-	m.Delay += 900
+	m.Delay += minionTurnDelay
 }
 
 func damageCrystalWall(g *GameState, wallID string, dmg int) {

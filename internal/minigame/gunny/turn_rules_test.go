@@ -269,3 +269,33 @@ func TestBossShotsPassThroughItsOwnWall(t *testing.T) {
 		t.Fatal("boss damaged its own wall")
 	}
 }
+
+func TestStrandedBomblingsDoNotTakeTurns(t *testing.T) {
+	g := newTurnRulesGame(t, ModeBossRaid, BossMathias, "", 1, 1)
+	me := &g.Actors[g.findActorIndex("p1")]
+	me.HP, me.MaxHP = 50000, 50000
+	marches, lastX := 0, map[string]int{}
+	for i := 0; i < 150 && g.Phase != PhaseGameOver; i++ {
+		active := g.ActiveActor()
+		if active.Kind == ActorKindPlayer {
+			mustAct(t, g, ActionPayload{Type: ActionSkip})
+			continue
+		}
+		if active.Kind == ActorKindMinion {
+			lastX[active.ID] = active.X
+		}
+		id, minion := active.ID, active.Kind == ActorKindMinion
+		if _, err := g.StepAI(); err != nil {
+			t.Fatal(err)
+		}
+		if idx := g.findActorIndex(id); minion && idx >= 0 && g.Actors[idx].Alive {
+			marches++
+			if g.Actors[idx].X == lastX[id] {
+				t.Fatalf("%s took a turn without moving at x=%d", id, g.Actors[idx].X)
+			}
+		}
+	}
+	if marches == 0 {
+		t.Fatal("no Bombling ever marched, so the test proves nothing")
+	}
+}

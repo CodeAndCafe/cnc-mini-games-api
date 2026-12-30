@@ -65,7 +65,7 @@ func (g *GameState) advanceTurn() {
 	defer func() { g.attachStatusTicks(ticks) }()
 	ms := GetMapSpec(g.MapID)
 
-	for guard := 0; guard < 24; guard++ {
+	for guard := 0; guard < 64; guard++ {
 		if g.TurnNumber >= MaxMatchTurns {
 			g.resolveTurnCap()
 			return
@@ -95,6 +95,12 @@ func (g *GameState) advanceTurn() {
 					g.Actors[i].Delay = 0
 				}
 			}
+		}
+
+		// A Bombling with nowhere to go sits out instead of taking an empty turn.
+		if bomblingIsStranded(g, &g.Actors[nextIdx]) {
+			g.Actors[nextIdx].Delay += minionTurnDelay
+			continue
 		}
 
 		g.TurnNumber++
