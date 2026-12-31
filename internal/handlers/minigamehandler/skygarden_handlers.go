@@ -23,7 +23,7 @@ var skyGardenBotNames = []string{
 	"Nhà Giả Kim Quốc Huy",
 }
 
-func registerSkyGardenJSONRoutes(mux *http.ServeMux, st *state.AppState) {
+func registerSkyGardenJSONRoutes(mux routeRegistrar, st *state.AppState) {
 	// Persistent Zen Garden & Social Neighbor endpoints
 	mux.HandleFunc("GET /api/minigames/skygarden/garden", func(w http.ResponseWriter, r *http.Request) {
 		getSkyGarden(w, r, st)

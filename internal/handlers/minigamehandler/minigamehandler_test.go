@@ -184,7 +184,9 @@ func TestGuestSessionLifecycleAndClaimIntoRegisteredAccount(t *testing.T) {
 	if lb.Total != 1 || len(lb.Entries) != 1 || lb.Entries[0].PlayerID != userID.String() || lb.MyEntry == nil || lb.MyEntry.Rank != 1 {
 		t.Fatalf("unexpected registered leaderboard after claim: %+v", lb)
 	}
-	recGuestLB := doJSON(t, mux, http.MethodGet, "/api/minigames/monopoly/leaderboard?filter=guest&ruleMode=official", nil, nil)
+	recGuestLB := doJSON(t, mux, http.MethodGet, "/api/minigames/monopoly/leaderboard?filter=guest&ruleMode=official", nil, map[string]string{
+		"Authorization": "Bearer " + jwtTok,
+	})
 	var glb mgmodel.LeaderboardResponse
 	_ = json.Unmarshal(recGuestLB.Body.Bytes(), &glb)
 	if glb.Total != 0 {
@@ -196,13 +198,10 @@ func TestOnlineRoomJoinStartActionStepAIAndSSEStream(t *testing.T) {
 	st := newTestState(t)
 	mux := newTestMux(st)
 
-	// Registered host + Signed guest opponent!
+	// Two registered members (Monopoly is member-only)
 	_, hostJWT := signUserJWT(t, st, "host_user")
-	guestRec := doJSON(t, mux, http.MethodPost, "/api/minigames/guest-session", map[string]any{
-		"displayName": "Khách Mời",
-	}, nil)
-	var guestSess guestSessionResponse
-	_ = json.Unmarshal(guestRec.Body.Bytes(), &guestSess)
+	p2ID, p2JWT := signUserJWT(t, st, "member_opponent")
+	p2Hdrs := map[string]string{"Authorization": "Bearer " + p2JWT}
 
 	// 1. Host creates an online room (waiting lobby).
 	recCreate := doJSON(t, mux, http.MethodPost, "/api/minigames/monopoly/rooms", map[string]any{
@@ -224,15 +223,15 @@ func TestOnlineRoomJoinStartActionStepAIAndSSEStream(t *testing.T) {
 		t.Fatalf("unexpected waiting room: %+v", env.Room)
 	}
 
-	// 2. Public GET /rooms lists the waiting room.
-	recList := doJSON(t, mux, http.MethodGet, "/api/minigames/monopoly/rooms", nil, nil)
+	// 2. Member GET /rooms lists the waiting room.
+	recList := doJSON(t, mux, http.MethodGet, "/api/minigames/monopoly/rooms", nil, p2Hdrs)
 	if recList.Code != http.StatusOK || !strings.Contains(recList.Body.String(), env.Room.Code) {
 		t.Fatalf("list rooms = %d %s", recList.Code, recList.Body.String())
 	}
 
-	// 3. Open SSE stream BEFORE guest joins to verify live `connected` + `state_update` frames!
+	// 3. Open SSE stream BEFORE P2 joins to verify live `connected` + `state_update` frames!
 	sseCtx, cancelSSE := context.WithCancel(context.Background())
-	sseReq := httptest.NewRequest(http.MethodGet, "/api/minigames/monopoly/rooms/"+env.Room.Code+"/stream?guestToken="+guestSess.GuestToken, nil).WithContext(sseCtx)
+	sseReq := httptest.NewRequest(http.MethodGet, "/api/minigames/monopoly/rooms/"+env.Room.Code+"/stream?token="+p2JWT, nil).WithContext(sseCtx)
 	sseRec := httptest.NewRecorder()
 	sseDone := make(chan struct{})
 	go func() {
@@ -243,10 +242,10 @@ func TestOnlineRoomJoinStartActionStepAIAndSSEStream(t *testing.T) {
 	// Wait briefly for SSE subscriber to attach and emit `event: connected`.
 	time.Sleep(40 * time.Millisecond)
 
-	// 4. Guest joins by 6-char room code!
+	// 4. P2 joins by 6-char room code!
 	recJoin := doJSON(t, mux, http.MethodPost, "/api/minigames/monopoly/rooms/"+env.Room.Code+"/join", map[string]any{
 		"tokenId": "lotus",
-	}, map[string]string{guestTokenHeader: guestSess.GuestToken})
+	}, p2Hdrs)
 	if recJoin.Code != http.StatusOK {
 		t.Fatalf("join room = %d %s", recJoin.Code, recJoin.Body.String())
 	}
@@ -293,7 +292,7 @@ func TestOnlineRoomJoinStartActionStepAIAndSSEStream(t *testing.T) {
 			"doubleGoSalary": false,
 			"turnLimit":      0,
 		},
-	}, map[string]string{guestTokenHeader: guestSess.GuestToken})
+	}, p2Hdrs)
 	if recSolo.Code != http.StatusCreated {
 		t.Fatalf("create solo room = %d %s", recSolo.Code, recSolo.Body.String())
 	}
@@ -303,16 +302,14 @@ func TestOnlineRoomJoinStartActionStepAIAndSSEStream(t *testing.T) {
 		t.Fatalf("unexpected solo room: %+v", soloEnv.Room)
 	}
 
-	// If bot won roll-off, call step-ai until it's the guest's turn, then guest rolls!
+	// If bot won roll-off, call step-ai until it's P2's turn, then P2 rolls!
 	for step := 0; step < 15; step++ {
 		gs := soloEnv.Room.GameState
 		cur := gs.Players[gs.CurrentPlayerIndex]
 		if cur.PlayerType != monopoly.PlayerTypeBot && gs.Phase == "pre_roll" {
 			break
 		}
-		recStep := doJSON(t, mux, http.MethodPost, "/api/minigames/monopoly/rooms/"+soloEnv.Room.ID+"/step-ai", map[string]any{}, map[string]string{
-			guestTokenHeader: guestSess.GuestToken,
-		})
+		recStep := doJSON(t, mux, http.MethodPost, "/api/minigames/monopoly/rooms/"+soloEnv.Room.ID+"/step-ai", map[string]any{}, p2Hdrs)
 		if recStep.Code != http.StatusOK {
 			t.Fatalf("step-ai failed: %d %s", recStep.Code, recStep.Body.String())
 		}
@@ -321,24 +318,24 @@ func TestOnlineRoomJoinStartActionStepAIAndSSEStream(t *testing.T) {
 		soloEnv.Room = stepResp.Room
 		if soloEnv.Room.GameState.Phase == "auction" && soloEnv.Room.GameState.ActiveAuction != nil &&
 			soloEnv.Room.GameState.ActiveAuction.CurrentBidderID != nil &&
-			*soloEnv.Room.GameState.ActiveAuction.CurrentBidderID == guestSess.Profile.ID {
+			*soloEnv.Room.GameState.ActiveAuction.CurrentBidderID == p2ID.String() {
 			recPass := doJSON(t, mux, http.MethodPost, "/api/minigames/monopoly/rooms/"+soloEnv.Room.ID+"/action", map[string]any{
 				"type": "auction_pass",
-			}, map[string]string{guestTokenHeader: guestSess.GuestToken})
+			}, p2Hdrs)
 			if recPass.Code != http.StatusOK {
-				t.Fatalf("guest auction_pass failed: %d %s", recPass.Code, recPass.Body.String())
+				t.Fatalf("p2 auction_pass failed: %d %s", recPass.Code, recPass.Body.String())
 			}
 			_ = json.Unmarshal(recPass.Body.Bytes(), &soloEnv)
 		}
 	}
 
-	// Guest rolls dice using action endpoint!
-	if soloEnv.Room.GameState.Players[soloEnv.Room.GameState.CurrentPlayerIndex].ID == guestSess.Profile.ID {
+	// P2 rolls dice using action endpoint!
+	if soloEnv.Room.GameState.Players[soloEnv.Room.GameState.CurrentPlayerIndex].ID == p2ID.String() {
 		recRoll := doJSON(t, mux, http.MethodPost, "/api/minigames/monopoly/rooms/"+soloEnv.Room.ID+"/action", map[string]any{
 			"type": "roll_dice",
-		}, map[string]string{guestTokenHeader: guestSess.GuestToken})
+		}, p2Hdrs)
 		if recRoll.Code != http.StatusOK {
-			t.Fatalf("guest roll_dice = %d %s", recRoll.Code, recRoll.Body.String())
+			t.Fatalf("p2 roll_dice = %d %s", recRoll.Code, recRoll.Body.String())
 		}
 		var afterRoll roomEnvelopeResponse
 		_ = json.Unmarshal(recRoll.Body.Bytes(), &afterRoll)
@@ -347,14 +344,12 @@ func TestOnlineRoomJoinStartActionStepAIAndSSEStream(t *testing.T) {
 		}
 	}
 
-	// Guest leaves solo room -> room cleaned up!
-	recLeave := doJSON(t, mux, http.MethodPost, "/api/minigames/monopoly/rooms/"+soloEnv.Room.ID+"/leave", map[string]any{}, map[string]string{
-		guestTokenHeader: guestSess.GuestToken,
-	})
+	// P2 leaves solo room -> room cleaned up!
+	recLeave := doJSON(t, mux, http.MethodPost, "/api/minigames/monopoly/rooms/"+soloEnv.Room.ID+"/leave", map[string]any{}, p2Hdrs)
 	if recLeave.Code != http.StatusOK {
 		t.Fatalf("leave room = %d %s", recLeave.Code, recLeave.Body.String())
 	}
-	recGone := doJSON(t, mux, http.MethodGet, "/api/minigames/monopoly/rooms/"+soloEnv.Room.ID, nil, nil)
+	recGone := doJSON(t, mux, http.MethodGet, "/api/minigames/monopoly/rooms/"+soloEnv.Room.ID, nil, p2Hdrs)
 	if recGone.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 after solo player left, got %d", recGone.Code)
 	}
@@ -404,13 +399,13 @@ func TestLeaderboardFiltersSortingAndHistory(t *testing.T) {
 		t.Fatalf("unexpected peak_net_worth ranking: %+v", lbNW)
 	}
 
-	// Filter=guest with sort=elo -> returns only guest!
+	// Filter=guest with sort=elo (queried by signed-in member) -> returns only historical guest row!
 	recG := doJSON(t, mux, http.MethodGet, "/api/minigames/monopoly/leaderboard?filter=guest&ruleMode=official&sort=elo", nil, map[string]string{
-		guestTokenHeader: gs.GuestToken,
+		"Authorization": "Bearer " + userJWT,
 	})
 	var lbG mgmodel.LeaderboardResponse
 	_ = json.Unmarshal(recG.Body.Bytes(), &lbG)
-	if len(lbG.Entries) != 1 || lbG.Entries[0].PlayerType != "guest" || lbG.MyEntry == nil || lbG.MyEntry.Rank != 1 {
+	if len(lbG.Entries) != 1 || lbG.Entries[0].PlayerType != "guest" {
 		t.Fatalf("unexpected guest filter ranking: %+v", lbG)
 	}
 
@@ -430,9 +425,8 @@ func TestPrivateRoomVisibilityAndWireEventTypeMapping(t *testing.T) {
 	mux := newTestMux(st)
 
 	_, hostJWT := signUserJWT(t, st, "private_host")
-	guestRec := doJSON(t, mux, http.MethodPost, "/api/minigames/guest-session", map[string]any{"displayName": "Khách Ngoài"}, nil)
-	var gs guestSessionResponse
-	_ = json.Unmarshal(guestRec.Body.Bytes(), &gs)
+	_, otherJWT := signUserJWT(t, st, "private_other_member")
+	otherHdrs := map[string]string{"Authorization": "Bearer " + otherJWT}
 
 	// Host creates a private online room.
 	recCreate := doJSON(t, mux, http.MethodPost, "/api/minigames/monopoly/rooms", map[string]any{
@@ -451,10 +445,8 @@ func TestPrivateRoomVisibilityAndWireEventTypeMapping(t *testing.T) {
 		t.Fatalf("expected room.isPrivate=true")
 	}
 
-	// Unseated outsider MUST NOT see private room in public GET /rooms.
-	recPublicList := doJSON(t, mux, http.MethodGet, "/api/minigames/monopoly/rooms", nil, map[string]string{
-		guestTokenHeader: gs.GuestToken,
-	})
+	// Unseated outsider member MUST NOT see private room in public GET /rooms.
+	recPublicList := doJSON(t, mux, http.MethodGet, "/api/minigames/monopoly/rooms", nil, otherHdrs)
 	if strings.Contains(recPublicList.Body.String(), created.Room.Code) {
 		t.Fatalf("private room leaked in public room listing: %s", recPublicList.Body.String())
 	}
@@ -468,7 +460,7 @@ func TestPrivateRoomVisibilityAndWireEventTypeMapping(t *testing.T) {
 	}
 	recJoin := doJSON(t, mux, http.MethodPost, "/api/minigames/monopoly/rooms/"+created.Room.Code+"/join", map[string]any{
 		"tokenId": "lotus",
-	}, map[string]string{guestTokenHeader: gs.GuestToken})
+	}, otherHdrs)
 	if recJoin.Code != http.StatusOK {
 		t.Fatalf("join private room by code failed: %d %s", recJoin.Code, recJoin.Body.String())
 	}
@@ -509,15 +501,8 @@ func TestHTTPNewPhasesCardRevealJailConfirmTaxChoiceAndVNRules(t *testing.T) {
 	mux := newTestMux(st)
 	mgr := managerForState(st)
 
-	guestRec := doJSON(t, mux, http.MethodPost, "/api/minigames/guest-session", map[string]any{
-		"displayName": "Tỷ Phú Hà Nội",
-	}, nil)
-	if guestRec.Code != http.StatusCreated {
-		t.Fatalf("create guest = %d %s", guestRec.Code, guestRec.Body.String())
-	}
-	var guestSess guestSessionResponse
-	_ = json.Unmarshal(guestRec.Body.Bytes(), &guestSess)
-	hdrs := map[string]string{guestTokenHeader: guestSess.GuestToken}
+	memberID, memberJWT := signUserJWT(t, st, "typhu_hanoi")
+	hdrs := map[string]string{"Authorization": "Bearer " + memberJWT}
 
 	// 1. Create room with Vietnamese Classic + ZingPlay toggles + turnLimit=20 (must normalize to 35!).
 	recCreate := doJSON(t, mux, http.MethodPost, "/api/minigames/monopoly/rooms", map[string]any{
@@ -556,7 +541,7 @@ func TestHTTPNewPhasesCardRevealJailConfirmTaxChoiceAndVNRules(t *testing.T) {
 	humanIdx := -1
 	botIdx := -1
 	for i := range g.Players {
-		if g.Players[i].ID == guestSess.Profile.ID {
+		if g.Players[i].ID == memberID.String() {
 			humanIdx = i
 		} else {
 			botIdx = i
@@ -731,15 +716,8 @@ func TestHTTPMonopolyVisitUpgradeConfigAndActionFlow(t *testing.T) {
 	st := newTestState(t)
 	mux := newTestMux(st)
 
-	recGuest := doJSON(t, mux, http.MethodPost, "/api/minigames/guest-session", map[string]any{
-		"displayName": "Upgrade Host",
-	}, nil)
-	if recGuest.Code != http.StatusCreated {
-		t.Fatalf("guest session: %d %s", recGuest.Code, recGuest.Body.String())
-	}
-	var guestSess guestSessionResponse
-	_ = json.Unmarshal(recGuest.Body.Bytes(), &guestSess)
-	hdrs := map[string]string{guestTokenHeader: guestSess.GuestToken}
+	_, hostJWT := signUserJWT(t, st, "upgrade_host")
+	hdrs := map[string]string{"Authorization": "Bearer " + hostJWT}
 
 	// 1. Create online waiting room with visitUpgrade=false, then toggle via /config to visitUpgrade=true!
 	recWait := doJSON(t, mux, http.MethodPost, "/api/minigames/monopoly/rooms", map[string]any{

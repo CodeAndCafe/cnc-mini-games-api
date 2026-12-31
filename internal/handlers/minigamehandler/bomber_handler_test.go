@@ -20,8 +20,8 @@ func TestBomberOnline2PLifecycleActionsRematchAndStats(t *testing.T) {
 	p1ID, p1JWT := signUserJWT(t, st, "bomber_host_p1")
 	p1Hdrs := map[string]string{"Authorization": "Bearer " + p1JWT}
 
-	guest := createTestGuest(t, mux, "Khách Đặt Boom P2")
-	p2Hdrs := map[string]string{guestTokenHeader: guest.GuestToken}
+	_, p2JWT := signUserJWT(t, st, "bomber_member_p2")
+	p2Hdrs := map[string]string{"Authorization": "Bearer " + p2JWT}
 
 	// 1. P1 creates a waiting online room.
 	recCreate := doJSON(t, mux, http.MethodPost, "/api/minigames/bomber/rooms", map[string]any{
@@ -40,8 +40,8 @@ func TestBomberOnline2PLifecycleActionsRematchAndStats(t *testing.T) {
 		t.Fatalf("unexpected created bomber room: %+v", created.Room)
 	}
 
-	// 2. Public GET /rooms lists the waiting room.
-	recList := doJSON(t, mux, http.MethodGet, "/api/minigames/bomber/rooms", nil, nil)
+	// 2. Member GET /rooms lists the waiting room (anonymous gets 401).
+	recList := doJSON(t, mux, http.MethodGet, "/api/minigames/bomber/rooms", nil, p2Hdrs)
 	if recList.Code != http.StatusOK || !strings.Contains(recList.Body.String(), created.Room.RoomCode) {
 		t.Fatalf("list bomber rooms = %d %s", recList.Code, recList.Body.String())
 	}
@@ -125,18 +125,9 @@ func TestBomberOnline2PLifecycleActionsRematchAndStats(t *testing.T) {
 		t.Fatalf("unexpected bomber history: %+v", hist)
 	}
 
-	// 6. Guest claim merges bomber guest stats into registered account!
-	_, claimUserJWT := signUserJWT(t, st, "bomber_claimer")
-	claimRec := doJSON(t, mux, http.MethodPost, "/api/minigames/guest-session/claim", map[string]any{
-		"guestToken": guest.GuestToken,
-	}, map[string]string{"Authorization": "Bearer " + claimUserJWT})
-	if claimRec.Code != http.StatusOK {
-		t.Fatalf("claim guest = %d %s", claimRec.Code, claimRec.Body.String())
-	}
-	var claimed claimGuestResponse
-	_ = json.Unmarshal(claimRec.Body.Bytes(), &claimed)
-	if !claimed.Claimed || claimed.MergedGames < 1 {
-		t.Fatalf("expected merged bomber guest games >= 1, got %+v", claimed)
+	// 6. Anonymous and guest callers are rejected with 401 on member-only Bomber endpoints.
+	if recAnon := doJSON(t, mux, http.MethodGet, "/api/minigames/bomber/rooms", nil, nil); recAnon.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for anonymous bomber rooms, got %d", recAnon.Code)
 	}
 }
 
@@ -281,12 +272,12 @@ func TestBomberSoloCampaignAndSurvivalRunsAntiCheat(t *testing.T) {
 func TestBomberWaitingLeaveReindexesSeatsWithoutCollision(t *testing.T) {
 	st := newTestState(t)
 	mux := newTestMux(st)
-	g1 := createTestGuest(t, mux, "SeatHost")
-	g2 := createTestGuest(t, mux, "SeatSecond")
-	g3 := createTestGuest(t, mux, "SeatThird")
-	h1 := map[string]string{guestTokenHeader: g1.GuestToken}
-	h2 := map[string]string{guestTokenHeader: g2.GuestToken}
-	h3 := map[string]string{guestTokenHeader: g3.GuestToken}
+	_, t1 := signUserJWT(t, st, "bomber_seat_host")
+	_, t2 := signUserJWT(t, st, "bomber_seat_second")
+	_, t3 := signUserJWT(t, st, "bomber_seat_third")
+	h1 := map[string]string{"Authorization": "Bearer " + t1}
+	h2 := map[string]string{"Authorization": "Bearer " + t2}
+	h3 := map[string]string{"Authorization": "Bearer " + t3}
 
 	recCreate := doJSON(t, mux, http.MethodPost, "/api/minigames/bomber/rooms", map[string]any{
 		"mode": "online_pvp", "maxPlayers": 4, "autoStart": false,

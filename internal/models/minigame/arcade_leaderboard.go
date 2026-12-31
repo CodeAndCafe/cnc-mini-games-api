@@ -27,6 +27,32 @@ var AllArcadeGames = []string{
 	"chess", "xiangqi", "domino", "go",
 }
 
+// PublicArcadeGames lists traditional public-domain games accessible without login.
+var PublicArcadeGames = []string{
+	"ludo", "chess", "xiangqi", "domino", "go",
+}
+
+// IsAuthRequiredArcadeGame reports whether a mini-game must be hidden behind login.
+func IsAuthRequiredArcadeGame(game string) bool {
+	switch strings.ToLower(strings.TrimSpace(game)) {
+	case "monopoly", "gunny", "uno", "kittens", "bomber", "baucua", "skygarden":
+		return true
+	default:
+		return false
+	}
+}
+
+// FilterPublicArcadeRows keeps only rows belonging to public (non-auth-gated) games.
+func FilterPublicArcadeRows(rows []ArcadeGameRow) []ArcadeGameRow {
+	out := make([]ArcadeGameRow, 0, len(rows))
+	for _, r := range rows {
+		if !IsAuthRequiredArcadeGame(r.Game) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
 // ArcadeGameRow carries one player's single-game aggregate snapshot from DB or in-memory stores.
 type ArcadeGameRow struct {
 	Game          string
@@ -486,18 +512,29 @@ func AggregateArcadeLeaderboard(
 // BuildProfileRanks constructs GET /api/minigames/profile/ranks from raw per-game rows
 // (100% shared between PostgreSQL and in-memory fallback).
 func BuildProfileRanks(rows []ArcadeGameRow, viewerType, viewerID string) ProfileRanksResponse {
+	return BuildProfileRanksScoped(rows, viewerType, viewerID, true)
+}
+
+// BuildProfileRanksScoped builds profile ranks for all 12 games (member) or only the 5 public games (guest/anonymous).
+func BuildProfileRanksScoped(rows []ArcadeGameRow, viewerType, viewerID string, includeRestricted bool) ProfileRanksResponse {
+	scopedRows := rows
+	gameList := AllArcadeGames
+	if !includeRestricted {
+		scopedRows = FilterPublicArcadeRows(rows)
+		gameList = PublicArcadeGames
+	}
 	overallResp := AggregateArcadeLeaderboard(
-		rows,
+		scopedRows,
 		ArcadeLeaderboardQuery{Filter: "all", Sort: "arcade_power", Game: "all", Limit: 1, Offset: 0},
 		viewerType,
 		viewerID,
 	)
 
-	byGame := make(map[string][]ArcadeGameRow, len(AllArcadeGames))
-	for _, g := range AllArcadeGames {
+	byGame := make(map[string][]ArcadeGameRow, len(gameList))
+	for _, g := range gameList {
 		byGame[g] = []ArcadeGameRow{}
 	}
-	for _, r := range rows {
+	for _, r := range scopedRows {
 		if r.Matches <= 0 || r.PlayerID == "" {
 			continue
 		}
@@ -506,8 +543,8 @@ func BuildProfileRanks(rows []ArcadeGameRow, viewerType, viewerID string) Profil
 		}
 	}
 
-	gameSummaries := make(map[string]ProfileGameRankSummary, len(AllArcadeGames))
-	for _, g := range AllArcadeGames {
+	gameSummaries := make(map[string]ProfileGameRankSummary, len(gameList))
+	for _, g := range gameList {
 		list := byGame[g]
 		sort.Slice(list, func(i, j int) bool {
 			a, b := list[i], list[j]
@@ -670,24 +707,50 @@ func QueryArcadeLeaderboard(
 	viewerType string,
 	viewerID string,
 ) (ArcadeLeaderboardResponse, *apperr.AppError) {
+	return QueryArcadeLeaderboardScoped(ctx, q, rawParams, viewerType, viewerID, true)
+}
+
+// QueryArcadeLeaderboardScoped computes the global Arcade Hall of Fame for members (all 12) or public callers (5 safe games).
+func QueryArcadeLeaderboardScoped(
+	ctx context.Context,
+	q base.DBTX,
+	rawParams ArcadeLeaderboardQuery,
+	viewerType string,
+	viewerID string,
+	includeRestricted bool,
+) (ArcadeLeaderboardResponse, *apperr.AppError) {
 	params := rawParams.Normalize()
 	rows, appErr := FetchAllArcadeGameRows(ctx, q, params.Filter)
 	if appErr != nil {
 		return ArcadeLeaderboardResponse{}, appErr
 	}
+	if !includeRestricted {
+		rows = FilterPublicArcadeRows(rows)
+	}
 	return AggregateArcadeLeaderboard(rows, params, viewerType, viewerID), nil
 }
 
-// QueryProfileRanks loads the viewer's overall Arcade standing and all 6 per-game rank summaries from PostgreSQL.
+// QueryProfileRanks loads the viewer's overall Arcade standing and all per-game rank summaries from PostgreSQL.
 func QueryProfileRanks(
 	ctx context.Context,
 	q base.DBTX,
 	viewerType string,
 	viewerID string,
 ) (ProfileRanksResponse, *apperr.AppError) {
+	return QueryProfileRanksScoped(ctx, q, viewerType, viewerID, true)
+}
+
+// QueryProfileRanksScoped loads profile ranks for members (all 12) or public callers (5 safe games).
+func QueryProfileRanksScoped(
+	ctx context.Context,
+	q base.DBTX,
+	viewerType string,
+	viewerID string,
+	includeRestricted bool,
+) (ProfileRanksResponse, *apperr.AppError) {
 	rows, appErr := FetchAllArcadeGameRows(ctx, q, "all")
 	if appErr != nil {
 		return ProfileRanksResponse{}, appErr
 	}
-	return BuildProfileRanks(rows, viewerType, viewerID), nil
+	return BuildProfileRanksScoped(rows, viewerType, viewerID, includeRestricted), nil
 }

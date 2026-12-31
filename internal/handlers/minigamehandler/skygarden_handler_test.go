@@ -24,13 +24,8 @@ func TestSkyGardenPersistentGardenAndNeighborSocialInteractions(t *testing.T) {
 	p1ID, p1JWT := signUserJWT(t, st, "skygarden_owner")
 	p1Hdrs := map[string]string{"Authorization": "Bearer " + p1JWT}
 
-	gRec := doJSON(t, mux, http.MethodPost, "/api/minigames/guest-session", map[string]any{"displayName": "Hàng Xóm Mây"}, nil)
-	if gRec.Code != http.StatusCreated {
-		t.Fatalf("create guest = %d %s", gRec.Code, gRec.Body.String())
-	}
-	var guestSess guestSessionResponse
-	_ = json.Unmarshal(gRec.Body.Bytes(), &guestSess)
-	p2Hdrs := map[string]string{"X-Guest-Token": guestSess.GuestToken}
+	_, p2JWT := signUserJWT(t, st, "skygarden_neighbor")
+	p2Hdrs := map[string]string{"Authorization": "Bearer " + p2JWT}
 
 	// 1. Load initial persistent Zen Garden for P1
 	getRec := doJSON(t, mux, http.MethodGet, "/api/minigames/skygarden/garden", nil, p1Hdrs)
@@ -235,13 +230,8 @@ func TestSkyGardenOnlineRoomLifecycleSoloLeaderboardAndGuestClaim(t *testing.T) 
 	p1ID, p1JWT := signUserJWT(t, st, "skygarden_host")
 	p1Hdrs := map[string]string{"Authorization": "Bearer " + p1JWT}
 
-	gRec := doJSON(t, mux, http.MethodPost, "/api/minigames/guest-session", map[string]any{"displayName": "Khách Vườn Mây"}, nil)
-	if gRec.Code != http.StatusCreated {
-		t.Fatalf("create guest = %d %s", gRec.Code, gRec.Body.String())
-	}
-	var guestSess guestSessionResponse
-	_ = json.Unmarshal(gRec.Body.Bytes(), &guestSess)
-	p2Hdrs := map[string]string{"X-Guest-Token": guestSess.GuestToken}
+	_, p2JWT := signUserJWT(t, st, "skygarden_member_p2")
+	p2Hdrs := map[string]string{"Authorization": "Bearer " + p2JWT}
 
 	// 1. Create room (harvest_festival, 4P, botFill=true)
 	cRec := doJSON(t, mux, http.MethodPost, "/api/minigames/skygarden/rooms", map[string]any{
@@ -273,7 +263,7 @@ func TestSkyGardenOnlineRoomLifecycleSoloLeaderboardAndGuestClaim(t *testing.T) 
 	}
 
 	// 3. Attach SSE stream, start room, submit room plant action, verify SSE state_update
-	sseRec, cancelSSE, doneSSE := startTrackedSSE(t, mux, "/api/minigames/skygarden/rooms/"+roomCode+"/stream?guestToken="+url.QueryEscape(guestSess.GuestToken), nil)
+	sseRec, cancelSSE, doneSSE := startTrackedSSE(t, mux, "/api/minigames/skygarden/rooms/"+roomCode+"/stream?token="+url.QueryEscape(p2JWT), nil)
 	sRec := doJSON(t, mux, http.MethodPost, "/api/minigames/skygarden/rooms/"+roomCode+"/start", map[string]any{}, p1Hdrs)
 	if sRec.Code != http.StatusOK {
 		cancelSSE()
@@ -390,19 +380,12 @@ func TestSkyGardenOnlineRoomLifecycleSoloLeaderboardAndGuestClaim(t *testing.T) 
 		t.Fatalf("unexpected 12-game profile ranks with skygarden: %+v", prof)
 	}
 
-	// 7. Guest rename + claim propagates cleanly to Sky Garden leaderboard
-	if r := doJSON(t, mux, http.MethodPatch, "/api/minigames/guest-session", map[string]any{"displayName": "Khách Mây Xanh"}, p2Hdrs); r.Code != http.StatusOK {
-		t.Fatalf("rename guest = %d %s", r.Code, r.Body.String())
+	// 7. Member leaderboard search succeeds while anonymous is rejected (401)
+	lbSearch := doJSON(t, mux, http.MethodGet, "/api/minigames/skygarden/leaderboard?search=skygarden_member_p2", nil, p1Hdrs)
+	if lbSearch.Code != http.StatusOK || !strings.Contains(lbSearch.Body.String(), "skygarden_member_p2") {
+		t.Fatalf("member missing on skygarden leaderboard: %d %s", lbSearch.Code, lbSearch.Body.String())
 	}
-	lbSearch := doJSON(t, mux, http.MethodGet, "/api/minigames/skygarden/leaderboard?search=M%C3%A2y+Xanh", nil, nil)
-	if lbSearch.Code != http.StatusOK || !strings.Contains(lbSearch.Body.String(), "Khách Mây Xanh") {
-		t.Fatalf("renamed guest missing on skygarden leaderboard: %d %s", lbSearch.Code, lbSearch.Body.String())
-	}
-	_, claimJWT := signUserJWT(t, st, "skygarden_claimed_user")
-	clRec := doJSON(t, mux, http.MethodPost, "/api/minigames/guest-session/claim", map[string]any{"guestToken": guestSess.GuestToken}, map[string]string{"Authorization": "Bearer " + claimJWT})
-	var clResp claimGuestResponse
-	_ = json.Unmarshal(clRec.Body.Bytes(), &clResp)
-	if clRec.Code != http.StatusOK || !clResp.Claimed || clResp.MergedGames != 1 {
-		t.Fatalf("expected 1 merged skygarden game on claim, got %d %+v", clRec.Code, clResp)
+	if anonLB := doJSON(t, mux, http.MethodGet, "/api/minigames/skygarden/leaderboard", nil, nil); anonLB.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for anonymous skygarden leaderboard, got %d", anonLB.Code)
 	}
 }

@@ -15,7 +15,7 @@ import (
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/state"
 )
 
-func registerBauCuaJSONRoutes(mux *http.ServeMux, st *state.AppState) {
+func registerBauCuaJSONRoutes(mux routeRegistrar, st *state.AppState) {
 	mux.HandleFunc("GET /api/minigames/baucua/rooms", func(w http.ResponseWriter, r *http.Request) {
 		listBauCuaRooms(w, r, st)
 	})

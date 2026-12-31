@@ -15,7 +15,7 @@ import (
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/state"
 )
 
-func registerUnoJSONRoutes(mux *http.ServeMux, st *state.AppState) {
+func registerUnoJSONRoutes(mux routeRegistrar, st *state.AppState) {
 	mux.HandleFunc("GET /api/minigames/uno/rooms", func(w http.ResponseWriter, r *http.Request) {
 		listUnoRooms(w, r, st)
 	})

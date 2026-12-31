@@ -37,8 +37,8 @@ func TestRoomDeleteEndpointIsHostAndCORSPreflightAllFourGames(t *testing.T) {
 
 	_, userJWT := signUserJWT(t, st, "delete_host_user")
 	userHdrs := map[string]string{"Authorization": "Bearer " + userJWT}
-	guest := createTestGuest(t, mux, "DeleteOtherGuest")
-	guestHdrs := map[string]string{guestTokenHeader: guest.GuestToken}
+	otherMember := createTestMember(t, st, "delete_other_member")
+	otherHdrs := otherMember.Hdrs
 
 	for _, g := range allFourGames {
 		t.Run(g.name, func(t *testing.T) {
@@ -52,30 +52,37 @@ func TestRoomDeleteEndpointIsHostAndCORSPreflightAllFourGames(t *testing.T) {
 				t.Fatalf("expected created room isHost=true for host")
 			}
 
-			// List rooms: isHost=true for host, false for guest and anonymous.
+			// List rooms: isHost=true for host, false for another member (and anon on public games; 401 on restricted games).
 			listHost := decodeGenericRoomList(t, doJSON(t, mux, http.MethodGet, g.basePath, nil, userHdrs).Body.Bytes())
-			listGuest := decodeGenericRoomList(t, doJSON(t, mux, http.MethodGet, g.basePath, nil, guestHdrs).Body.Bytes())
-			listAnon := decodeGenericRoomList(t, doJSON(t, mux, http.MethodGet, g.basePath, nil, nil).Body.Bytes())
+			listOther := decodeGenericRoomList(t, doJSON(t, mux, http.MethodGet, g.basePath, nil, otherHdrs).Body.Bytes())
 			if len(listHost) != 1 || !listHost[0].IsHost {
 				t.Fatalf("expected host list isHost=true, got %+v", listHost)
 			}
-			if len(listGuest) != 1 || listGuest[0].IsHost {
-				t.Fatalf("expected guest list isHost=false, got %+v", listGuest)
+			if len(listOther) != 1 || listOther[0].IsHost {
+				t.Fatalf("expected other member list isHost=false, got %+v", listOther)
 			}
-			if len(listAnon) != 1 || listAnon[0].IsHost {
-				t.Fatalf("expected anon list isHost=false, got %+v", listAnon)
+			recAnonList := doJSON(t, mux, http.MethodGet, g.basePath, nil, nil)
+			if isAuthRequiredGame(g.name) {
+				if recAnonList.Code != http.StatusUnauthorized {
+					t.Fatalf("expected 401 anon list for restricted game %s, got %d", g.name, recAnonList.Code)
+				}
+			} else {
+				listAnon := decodeGenericRoomList(t, recAnonList.Body.Bytes())
+				if len(listAnon) != 1 || listAnon[0].IsHost {
+					t.Fatalf("expected anon list isHost=false, got %+v", listAnon)
+				}
 			}
 
 			// Unauthenticated DELETE -> 401; non-host DELETE -> 403.
 			if r := doJSON(t, mux, http.MethodDelete, g.basePath+"/"+created.ID, nil, nil); r.Code != http.StatusUnauthorized {
 				t.Fatalf("anon DELETE = %d, want 401", r.Code)
 			}
-			if r := doJSON(t, mux, http.MethodDelete, g.basePath+"/"+created.ID, nil, guestHdrs); r.Code != http.StatusForbidden {
+			if r := doJSON(t, mux, http.MethodDelete, g.basePath+"/"+created.ID, nil, otherHdrs); r.Code != http.StatusForbidden {
 				t.Fatalf("non-host DELETE = %d, want 403", r.Code)
 			}
 
-			// Attach spectator/guest SSE stream and verify host DELETE emits room_closed + terminates stream.
-			sseRec, sseCancel, sseDone := startTrackedSSE(t, mux, g.basePath+"/"+created.ID+"/stream?guestToken="+url.QueryEscape(guest.GuestToken), nil)
+			// Attach spectator SSE stream and verify host DELETE emits room_closed + terminates stream.
+			sseRec, sseCancel, sseDone := startTrackedSSE(t, mux, g.basePath+"/"+created.ID+"/stream?token="+url.QueryEscape(otherMember.JWT), nil)
 			defer sseCancel()
 
 			recDel := doJSON(t, mux, http.MethodDelete, g.basePath+"/"+created.ID, nil, userHdrs)
@@ -100,22 +107,22 @@ func TestRoomDeleteEndpointIsHostAndCORSPreflightAllFourGames(t *testing.T) {
 			if r := doJSON(t, mux, http.MethodDelete, g.basePath+"/"+created.ID, nil, userHdrs); r.Code != http.StatusNotFound {
 				t.Fatalf("second DELETE = %d, want 404", r.Code)
 			}
-			streamReq := httptest.NewRequest(http.MethodGet, g.basePath+"/"+created.ID+"/stream", nil)
+			streamReq := httptest.NewRequest(http.MethodGet, g.basePath+"/"+created.ID+"/stream?token="+url.QueryEscape(userJWT), nil)
 			streamRec := httptest.NewRecorder()
 			mux.ServeHTTP(streamRec, streamReq)
 			if streamRec.Code != http.StatusNotFound {
 				t.Fatalf("SSE /stream on deleted room = %d, want 404", streamRec.Code)
 			}
 
-			// Guest host can also see isHost=true and DELETE their own room.
-			recGuestCreate := doJSON(t, mux, http.MethodPost, g.basePath, g.createWaitingReq, guestHdrs)
-			guestRoom := decodeGenericRoomEnvelope(t, recGuestCreate.Body.Bytes())
-			listGuestHost := decodeGenericRoomList(t, doJSON(t, mux, http.MethodGet, g.basePath, nil, guestHdrs).Body.Bytes())
-			if len(listGuestHost) != 1 || !listGuestHost[0].IsHost {
-				t.Fatalf("expected guest host list isHost=true, got %+v", listGuestHost)
+			// Second member host can also see isHost=true and DELETE their own room.
+			recOtherCreate := doJSON(t, mux, http.MethodPost, g.basePath, g.createWaitingReq, otherHdrs)
+			otherRoom := decodeGenericRoomEnvelope(t, recOtherCreate.Body.Bytes())
+			listOtherHost := decodeGenericRoomList(t, doJSON(t, mux, http.MethodGet, g.basePath, nil, otherHdrs).Body.Bytes())
+			if len(listOtherHost) != 1 || !listOtherHost[0].IsHost {
+				t.Fatalf("expected second host list isHost=true, got %+v", listOtherHost)
 			}
-			if r := doJSON(t, mux, http.MethodDelete, g.basePath+"/"+guestRoom.ID, nil, guestHdrs); r.Code != http.StatusOK {
-				t.Fatalf("guest host DELETE = %d %s", r.Code, r.Body.String())
+			if r := doJSON(t, mux, http.MethodDelete, g.basePath+"/"+otherRoom.ID, nil, otherHdrs); r.Code != http.StatusOK {
+				t.Fatalf("second host DELETE = %d %s", r.Code, r.Body.String())
 			}
 		})
 	}
@@ -126,8 +133,9 @@ func TestUnattachedWaitingRoomReaperAndMobilePollingLivenessAllFourGames(t *test
 		t.Run(g.name, func(t *testing.T) {
 			st := newTestState(t)
 			mux := newTestMux(st)
-			host := createTestGuest(t, mux, "MobileHost")
-			hostHdrs := map[string]string{guestTokenHeader: host.GuestToken}
+			host := createTestMember(t, st, "mobile_host")
+			spec := createTestMember(t, st, "mobile_spec")
+			hostHdrs := host.Hdrs
 
 			recCreate := doJSON(t, mux, http.MethodPost, g.basePath, g.createWaitingReq, hostHdrs)
 			if recCreate.Code != http.StatusCreated {
@@ -136,8 +144,8 @@ func TestUnattachedWaitingRoomReaperAndMobilePollingLivenessAllFourGames(t *test
 			created := decodeGenericRoomEnvelope(t, recCreate.Body.Bytes())
 			t0 := time.Now().UTC()
 
-			// Spectator SSE (anonymous) watches without keeping host alive.
-			specRec, specCancel, specDone := startTrackedSSE(t, mux, g.basePath+"/"+created.ID+"/stream", nil)
+			// Non-seated spectator SSE watches without keeping host alive.
+			specRec, specCancel, specDone := startTrackedSSE(t, mux, g.basePath+"/"+created.ID+"/stream?token="+url.QueryEscape(spec.JWT), nil)
 			defer specCancel()
 
 			// Before 30s unattached threshold -> room remains alive.
@@ -154,7 +162,7 @@ func TestUnattachedWaitingRoomReaperAndMobilePollingLivenessAllFourGames(t *test
 			// Authenticated GET refreshed lastSeenAt -> sweeping 25s after poll still keeps room alive!
 			pollTime := time.Now().UTC()
 			sweepAllRooms(st, pollTime.Add(25*time.Second))
-			if r := doJSON(t, mux, http.MethodGet, g.basePath+"/"+created.ID, nil, nil); r.Code != http.StatusOK {
+			if r := doJSON(t, mux, http.MethodGet, g.basePath+"/"+created.ID, nil, spec.Hdrs); r.Code != http.StatusOK {
 				t.Fatalf("expected room still alive 25s after authenticated poll, got %d", r.Code)
 			}
 
@@ -178,22 +186,23 @@ func TestWaitingRoomSSEDisconnectGraceMultiTabReconnectAndHostTransferAllFourGam
 		t.Run(g.name, func(t *testing.T) {
 			st := newTestState(t)
 			mux := newTestMux(st)
-			p1 := createTestGuest(t, mux, "LobbyHostP1")
-			p2 := createTestGuest(t, mux, "LobbyGuestP2")
-			p1Hdrs := map[string]string{guestTokenHeader: p1.GuestToken}
-			p2Hdrs := map[string]string{guestTokenHeader: p2.GuestToken}
+			p1 := createTestMember(t, st, "lobby_host_p1")
+			p2 := createTestMember(t, st, "lobby_member_p2")
+			spec := createTestMember(t, st, "lobby_spec")
+			p1Hdrs := p1.Hdrs
+			p2Hdrs := p2.Hdrs
 
 			// Part A: Sole host opens 2 SSE tabs, closes 1 (stays connected), closes 2nd, reconnects within 20s, then leaves past 20s.
 			recSolo := doJSON(t, mux, http.MethodPost, g.basePath, g.createWaitingReq, p1Hdrs)
 			soloRoom := decodeGenericRoomEnvelope(t, recSolo.Body.Bytes())
 
-			_, cancelTab1, doneTab1 := startTrackedSSE(t, mux, g.basePath+"/"+soloRoom.ID+"/stream?guestToken="+url.QueryEscape(p1.GuestToken), nil)
-			_, cancelTab2, doneTab2 := startTrackedSSE(t, mux, g.basePath+"/"+soloRoom.ID+"/stream?guestToken="+url.QueryEscape(p1.GuestToken), nil)
+			_, cancelTab1, doneTab1 := startTrackedSSE(t, mux, g.basePath+"/"+soloRoom.ID+"/stream?token="+url.QueryEscape(p1.JWT), nil)
+			_, cancelTab2, doneTab2 := startTrackedSSE(t, mux, g.basePath+"/"+soloRoom.ID+"/stream?token="+url.QueryEscape(p1.JWT), nil)
 
 			// Close tab 1 -> tab 2 keeps player connected.
 			cancelTab1()
 			waitDone(t, doneTab1, "tab1 close")
-			afterTab1 := decodeGenericRoomEnvelope(t, doJSON(t, mux, http.MethodGet, g.basePath+"/"+soloRoom.ID, nil, nil).Body.Bytes())
+			afterTab1 := decodeGenericRoomEnvelope(t, doJSON(t, mux, http.MethodGet, g.basePath+"/"+soloRoom.ID, nil, spec.Hdrs).Body.Bytes())
 			if !afterTab1.Players[0].Connected {
 				t.Fatalf("expected player still connected while 2nd SSE tab is open")
 			}
@@ -202,24 +211,24 @@ func TestWaitingRoomSSEDisconnectGraceMultiTabReconnectAndHostTransferAllFourGam
 			cancelTab2()
 			waitDone(t, doneTab2, "tab2 close")
 			discTime := time.Now().UTC()
-			afterTab2 := decodeGenericRoomEnvelope(t, doJSON(t, mux, http.MethodGet, g.basePath+"/"+soloRoom.ID, nil, nil).Body.Bytes())
+			afterTab2 := decodeGenericRoomEnvelope(t, doJSON(t, mux, http.MethodGet, g.basePath+"/"+soloRoom.ID, nil, spec.Hdrs).Body.Bytes())
 			if afterTab2.Players[0].Connected {
 				t.Fatalf("expected player Connected=false after all SSE tabs closed")
 			}
 
 			sweepAllRooms(st, discTime.Add(15*time.Second))
-			if r := doJSON(t, mux, http.MethodGet, g.basePath+"/"+soloRoom.ID, nil, nil); r.Code != http.StatusOK {
+			if r := doJSON(t, mux, http.MethodGet, g.basePath+"/"+soloRoom.ID, nil, spec.Hdrs); r.Code != http.StatusOK {
 				t.Fatalf("room should survive within 20s grace period, got %d", r.Code)
 			}
 
 			// Reconnect SSE (simulating F5 refresh) -> flips Connected=true and survives past 25s!
-			_, cancelRefresh, doneRefresh := startTrackedSSE(t, mux, g.basePath+"/"+soloRoom.ID+"/stream?guestToken="+url.QueryEscape(p1.GuestToken), nil)
-			afterRefresh := decodeGenericRoomEnvelope(t, doJSON(t, mux, http.MethodGet, g.basePath+"/"+soloRoom.ID, nil, nil).Body.Bytes())
+			_, cancelRefresh, doneRefresh := startTrackedSSE(t, mux, g.basePath+"/"+soloRoom.ID+"/stream?token="+url.QueryEscape(p1.JWT), nil)
+			afterRefresh := decodeGenericRoomEnvelope(t, doJSON(t, mux, http.MethodGet, g.basePath+"/"+soloRoom.ID, nil, spec.Hdrs).Body.Bytes())
 			if !afterRefresh.Players[0].Connected {
 				t.Fatalf("expected player Connected=true after SSE reconnect")
 			}
 			sweepAllRooms(st, discTime.Add(25*time.Second))
-			if r := doJSON(t, mux, http.MethodGet, g.basePath+"/"+soloRoom.ID, nil, nil); r.Code != http.StatusOK {
+			if r := doJSON(t, mux, http.MethodGet, g.basePath+"/"+soloRoom.ID, nil, spec.Hdrs); r.Code != http.StatusOK {
 				t.Fatalf("room should stay alive after SSE reconnect, got %d", r.Code)
 			}
 
@@ -227,7 +236,7 @@ func TestWaitingRoomSSEDisconnectGraceMultiTabReconnectAndHostTransferAllFourGam
 			cancelRefresh()
 			waitDone(t, doneRefresh, "refresh SSE close")
 			sweepAllRooms(st, time.Now().UTC().Add(21*time.Second))
-			if r := doJSON(t, mux, http.MethodGet, g.basePath+"/"+soloRoom.ID, nil, nil); r.Code != http.StatusNotFound {
+			if r := doJSON(t, mux, http.MethodGet, g.basePath+"/"+soloRoom.ID, nil, spec.Hdrs); r.Code != http.StatusNotFound {
 				t.Fatalf("expected abandoned sole-host room deleted after 20s, got %d", r.Code)
 			}
 
@@ -237,8 +246,8 @@ func TestWaitingRoomSSEDisconnectGraceMultiTabReconnectAndHostTransferAllFourGam
 			if r := doJSON(t, mux, http.MethodPost, g.basePath+"/"+room2P.ID+"/join", g.joinReq, p2Hdrs); r.Code != http.StatusOK {
 				t.Fatalf("p2 join = %d %s", r.Code, r.Body.String())
 			}
-			_, cancelP1, doneP1 := startTrackedSSE(t, mux, g.basePath+"/"+room2P.ID+"/stream?guestToken="+url.QueryEscape(p1.GuestToken), nil)
-			p2Rec, cancelP2, doneP2 := startTrackedSSE(t, mux, g.basePath+"/"+room2P.ID+"/stream?guestToken="+url.QueryEscape(p2.GuestToken), nil)
+			_, cancelP1, doneP1 := startTrackedSSE(t, mux, g.basePath+"/"+room2P.ID+"/stream?token="+url.QueryEscape(p1.JWT), nil)
+			p2Rec, cancelP2, doneP2 := startTrackedSSE(t, mux, g.basePath+"/"+room2P.ID+"/stream?token="+url.QueryEscape(p2.JWT), nil)
 			defer func() {
 				cancelP2()
 				waitDone(t, doneP2, "p2 SSE close")
@@ -250,8 +259,8 @@ func TestWaitingRoomSSEDisconnectGraceMultiTabReconnectAndHostTransferAllFourGam
 			sweepAllRooms(st, time.Now().UTC().Add(21*time.Second))
 
 			afterTransfer := decodeGenericRoomEnvelope(t, doJSON(t, mux, http.MethodGet, g.basePath+"/"+room2P.ID, nil, p2Hdrs).Body.Bytes())
-			if len(afterTransfer.Players) != 1 || afterTransfer.Players[0].ID != p2.Profile.ID || !afterTransfer.Players[0].IsHost ||
-				afterTransfer.hostID() != p2.Profile.ID || !afterTransfer.IsHost {
+			if len(afterTransfer.Players) != 1 || afterTransfer.Players[0].ID != p2.ID || !afterTransfer.Players[0].IsHost ||
+				afterTransfer.hostID() != p2.ID || !afterTransfer.IsHost {
 				t.Fatalf("expected host transfer to P2, got %+v", afterTransfer)
 			}
 
@@ -268,10 +277,11 @@ func TestPlayingRoomSSEDisconnectBotTakeoverHostTransferAndEmptyCleanupAllFourGa
 		t.Run(g.name, func(t *testing.T) {
 			st := newTestState(t)
 			mux := newTestMux(st)
-			p1 := createTestGuest(t, mux, "PlayHostP1")
-			p2 := createTestGuest(t, mux, "PlayGuestP2")
-			p1Hdrs := map[string]string{guestTokenHeader: p1.GuestToken}
-			p2Hdrs := map[string]string{guestTokenHeader: p2.GuestToken}
+			p1 := createTestMember(t, st, "play_host_p1")
+			p2 := createTestMember(t, st, "play_member_p2")
+			spec := createTestMember(t, st, "play_spec")
+			p1Hdrs := p1.Hdrs
+			p2Hdrs := p2.Hdrs
 
 			recCreate := doJSON(t, mux, http.MethodPost, g.basePath, g.createWaitingReq, p1Hdrs)
 			room := decodeGenericRoomEnvelope(t, recCreate.Body.Bytes())
@@ -282,15 +292,15 @@ func TestPlayingRoomSSEDisconnectBotTakeoverHostTransferAndEmptyCleanupAllFourGa
 				t.Fatalf("p1 start = %d %s", r.Code, r.Body.String())
 			}
 
-			_, cancelP1, doneP1 := startTrackedSSE(t, mux, g.basePath+"/"+room.ID+"/stream?guestToken="+url.QueryEscape(p1.GuestToken), nil)
-			_, cancelP2, doneP2 := startTrackedSSE(t, mux, g.basePath+"/"+room.ID+"/stream?guestToken="+url.QueryEscape(p2.GuestToken), nil)
+			_, cancelP1, doneP1 := startTrackedSSE(t, mux, g.basePath+"/"+room.ID+"/stream?token="+url.QueryEscape(p1.JWT), nil)
+			_, cancelP2, doneP2 := startTrackedSSE(t, mux, g.basePath+"/"+room.ID+"/stream?token="+url.QueryEscape(p2.JWT), nil)
 
 			// P1 closes SSE mid-game -> Connected becomes false in Room.Players AND GameState DTO (Monopoly/Gunny).
 			cancelP1()
 			waitDone(t, doneP1, "p1 playing SSE close")
 			p1DiscAt := time.Now().UTC()
 
-			recAfterDisc := doJSON(t, mux, http.MethodGet, g.basePath+"/"+room.ID, nil, nil)
+			recAfterDisc := doJSON(t, mux, http.MethodGet, g.basePath+"/"+room.ID, nil, spec.Hdrs)
 			snapAfterDisc := decodeGenericRoomEnvelope(t, recAfterDisc.Body.Bytes())
 			if snapAfterDisc.Players[0].Connected {
 				t.Fatalf("expected P1 Players[0].Connected=false after SSE close")
@@ -303,13 +313,13 @@ func TestPlayingRoomSSEDisconnectBotTakeoverHostTransferAndEmptyCleanupAllFourGa
 				}
 				foundP1 := false
 				for _, gp := range mEnv.Room.GameState.Players {
-					if gp.ID == p1.Profile.ID {
+					if gp.ID == p1.ID {
 						foundP1 = true
 						if gp.Connected {
 							t.Fatalf("expected Monopoly GameState player P1 Connected=false, got %+v", gp)
 						}
 					}
-					if gp.ID == p2.Profile.ID && !gp.Connected {
+					if gp.ID == p2.ID && !gp.Connected {
 						t.Fatalf("expected Monopoly GameState player P2 Connected=true, got %+v", gp)
 					}
 				}
@@ -325,13 +335,13 @@ func TestPlayingRoomSSEDisconnectBotTakeoverHostTransferAndEmptyCleanupAllFourGa
 				}
 				foundP1 := false
 				for _, ga := range gEnv.Room.GameState.Actors {
-					if ga.ID == p1.Profile.ID {
+					if ga.ID == p1.ID {
 						foundP1 = true
 						if ga.Connected {
 							t.Fatalf("expected Gunny GameState actor P1 Connected=false, got %+v", ga)
 						}
 					}
-					if ga.ID == p2.Profile.ID && !ga.Connected {
+					if ga.ID == p2.ID && !ga.Connected {
 						t.Fatalf("expected Gunny GameState actor P2 Connected=true, got %+v", ga)
 					}
 				}
@@ -342,7 +352,7 @@ func TestPlayingRoomSSEDisconnectBotTakeoverHostTransferAndEmptyCleanupAllFourGa
 
 			// At +45s (< 60s playing grace), P1 must NOT be converted to bot yet.
 			sweepAllRooms(st, p1DiscAt.Add(45*time.Second))
-			snapAt45 := decodeGenericRoomEnvelope(t, doJSON(t, mux, http.MethodGet, g.basePath+"/"+room.ID, nil, nil).Body.Bytes())
+			snapAt45 := decodeGenericRoomEnvelope(t, doJSON(t, mux, http.MethodGet, g.basePath+"/"+room.ID, nil, spec.Hdrs).Body.Bytes())
 			if snapAt45.Players[0].isAutomated() {
 				t.Fatalf("P1 converted to bot prematurely at 45s: %+v", snapAt45.Players[0])
 			}
@@ -350,12 +360,12 @@ func TestPlayingRoomSSEDisconnectBotTakeoverHostTransferAndEmptyCleanupAllFourGa
 			// At +61s (>= 60s playing grace), P1 converts to bot takeover & host transfers to P2!
 			sweepAllRooms(st, p1DiscAt.Add(61*time.Second))
 			snapAt61 := decodeGenericRoomEnvelope(t, doJSON(t, mux, http.MethodGet, g.basePath+"/"+room.ID, nil, p2Hdrs).Body.Bytes())
-			if !snapAt61.Players[0].isAutomated() || snapAt61.hostID() != p2.Profile.ID || !snapAt61.IsHost {
+			if !snapAt61.Players[0].isAutomated() || snapAt61.hostID() != p2.ID || !snapAt61.IsHost {
 				t.Fatalf("expected P1 bot takeover + host transfer to P2, got %+v", snapAt61)
 			}
 
 			// Now P2 closes SSE -> 61s later 0 humans remain -> room deleted + spectator receives room_closed!
-			specRec, specCancel, specDone := startTrackedSSE(t, mux, g.basePath+"/"+room.ID+"/stream", nil)
+			specRec, specCancel, specDone := startTrackedSSE(t, mux, g.basePath+"/"+room.ID+"/stream?token="+url.QueryEscape(spec.JWT), nil)
 			defer specCancel()
 
 			cancelP2()
@@ -379,10 +389,11 @@ func TestFinishedRoomCleanupListVisibilityAndRematchPreservedAllFourGames(t *tes
 		t.Run(g.name, func(t *testing.T) {
 			st := newTestState(t)
 			mux := newTestMux(st)
-			p1 := createTestGuest(t, mux, "FinHostP1")
-			p2 := createTestGuest(t, mux, "FinGuestP2")
-			p1Hdrs := map[string]string{guestTokenHeader: p1.GuestToken}
-			p2Hdrs := map[string]string{guestTokenHeader: p2.GuestToken}
+			p1 := createTestMember(t, st, "fin_host_p1")
+			p2 := createTestMember(t, st, "fin_member_p2")
+			spec := createTestMember(t, st, "fin_spec")
+			p1Hdrs := p1.Hdrs
+			p2Hdrs := p2.Hdrs
 
 			recCreate := doJSON(t, mux, http.MethodPost, g.basePath, g.createWaitingReq, p1Hdrs)
 			room := decodeGenericRoomEnvelope(t, recCreate.Body.Bytes())
@@ -424,16 +435,16 @@ func TestFinishedRoomCleanupListVisibilityAndRematchPreservedAllFourGames(t *tes
 			doJSON(t, mux, http.MethodPost, g.basePath+"/"+room.ID+"/leave", map[string]any{}, p2Hdrs)
 			leftAt := time.Now().UTC()
 
-			specRec, specCancel, specDone := startTrackedSSE(t, mux, g.basePath+"/"+room.ID+"/stream", nil)
+			specRec, specCancel, specDone := startTrackedSSE(t, mux, g.basePath+"/"+room.ID+"/stream?token="+url.QueryEscape(spec.JWT), nil)
 			defer specCancel()
 
 			sweepAllRooms(st, leftAt.Add(90*time.Second))
-			if r := doJSON(t, mux, http.MethodGet, g.basePath+"/"+room.ID, nil, nil); r.Code != http.StatusOK {
+			if r := doJSON(t, mux, http.MethodGet, g.basePath+"/"+room.ID, nil, spec.Hdrs); r.Code != http.StatusOK {
 				t.Fatalf("finished room should survive 90s for rematch, got %d", r.Code)
 			}
 
 			sweepAllRooms(st, leftAt.Add(125*time.Second))
-			if r := doJSON(t, mux, http.MethodGet, g.basePath+"/"+room.ID, nil, nil); r.Code != http.StatusNotFound {
+			if r := doJSON(t, mux, http.MethodGet, g.basePath+"/"+room.ID, nil, spec.Hdrs); r.Code != http.StatusNotFound {
 				t.Fatalf("expected finished room reaped after 2m inactivity, got %d", r.Code)
 			}
 
@@ -451,12 +462,12 @@ func TestNonMemberLeaveHardTTLCreateAutoCleanupAndPlayingLeaveHostTransferAllFou
 		t.Run(g.name, func(t *testing.T) {
 			st := newTestState(t)
 			mux := newTestMux(st)
-			p1 := createTestGuest(t, mux, "HostP1")
-			p2 := createTestGuest(t, mux, "GuestP2")
-			outsider := createTestGuest(t, mux, "OutsiderP3")
-			p1Hdrs := map[string]string{guestTokenHeader: p1.GuestToken}
-			p2Hdrs := map[string]string{guestTokenHeader: p2.GuestToken}
-			outHdrs := map[string]string{guestTokenHeader: outsider.GuestToken}
+			p1 := createTestMember(t, st, "nonmem_host_p1")
+			p2 := createTestMember(t, st, "nonmem_member_p2")
+			outsider := createTestMember(t, st, "nonmem_outsider_p3")
+			p1Hdrs := p1.Hdrs
+			p2Hdrs := p2.Hdrs
+			outHdrs := outsider.Hdrs
 
 			// 1. Non-member /leave must NOT bump Version or UpdatedAt!
 			roomA := decodeGenericRoomEnvelope(t, doJSON(t, mux, http.MethodPost, g.basePath, g.createWaitingReq, p1Hdrs).Body.Bytes())
@@ -472,7 +483,7 @@ func TestNonMemberLeaveHardTTLCreateAutoCleanupAndPlayingLeaveHostTransferAllFou
 			}
 
 			// 2. Host creating Room B auto-deletes sole-host waiting Room A (with room_closed reason=deleted).
-			specA, cancelSpecA, doneSpecA := startTrackedSSE(t, mux, g.basePath+"/"+roomA.ID+"/stream", nil)
+			specA, cancelSpecA, doneSpecA := startTrackedSSE(t, mux, g.basePath+"/"+roomA.ID+"/stream?token="+url.QueryEscape(outsider.JWT), nil)
 			defer cancelSpecA()
 
 			roomB := decodeGenericRoomEnvelope(t, doJSON(t, mux, http.MethodPost, g.basePath, g.createWaitingReq, p1Hdrs).Body.Bytes())
@@ -492,7 +503,7 @@ func TestNonMemberLeaveHardTTLCreateAutoCleanupAndPlayingLeaveHostTransferAllFou
 			}
 
 			// 4. Hard 30m idle waiting TTL sweeps Room C even if SSE is still open!
-			sseC, cancelC, doneC := startTrackedSSE(t, mux, g.basePath+"/"+roomC.ID+"/stream?guestToken="+url.QueryEscape(p1.GuestToken), nil)
+			sseC, cancelC, doneC := startTrackedSSE(t, mux, g.basePath+"/"+roomC.ID+"/stream?token="+url.QueryEscape(p1.JWT), nil)
 			defer cancelC()
 			sweepAllRooms(st, time.Now().UTC().Add(31*time.Minute))
 			if r := doJSON(t, mux, http.MethodGet, g.basePath+"/"+roomC.ID, nil, p1Hdrs); r.Code != http.StatusNotFound {
@@ -504,14 +515,13 @@ func TestNonMemberLeaveHardTTLCreateAutoCleanupAndPlayingLeaveHostTransferAllFou
 			}
 
 			// 5. Playing room /leave: host P1 leaves -> transfers host to P2; P2 leaves -> deleted + room_closed reason=empty.
-			// Re-create fresh 2P room (Room B was also >31m in synthetic sweep above).
 			roomPlay := decodeGenericRoomEnvelope(t, doJSON(t, mux, http.MethodPost, g.basePath, g.createWaitingReq, p1Hdrs).Body.Bytes())
 			doJSON(t, mux, http.MethodPost, g.basePath+"/"+roomPlay.ID+"/join", g.joinReq, p2Hdrs)
 			doJSON(t, mux, http.MethodPost, g.basePath+"/"+roomPlay.ID+"/start", g.startReq, p1Hdrs)
 
 			doJSON(t, mux, http.MethodPost, g.basePath+"/"+roomPlay.ID+"/leave", map[string]any{}, p1Hdrs)
 			afterP1Leave := decodeGenericRoomEnvelope(t, doJSON(t, mux, http.MethodGet, g.basePath+"/"+roomPlay.ID, nil, p2Hdrs).Body.Bytes())
-			if afterP1Leave.hostID() != p2.Profile.ID || !afterP1Leave.IsHost {
+			if afterP1Leave.hostID() != p2.ID || !afterP1Leave.IsHost {
 				t.Fatalf("expected playing leave to transfer host to P2, got %+v", afterP1Leave)
 			}
 			// P1 (now bot) should no longer see the room in their GET /rooms list.
@@ -520,7 +530,7 @@ func TestNonMemberLeaveHardTTLCreateAutoCleanupAndPlayingLeaveHostTransferAllFou
 				t.Fatalf("expected P1 converted to bot not to see playing room in GET /rooms, got %+v", p1List)
 			}
 
-			specPlay, cancelSpecPlay, doneSpecPlay := startTrackedSSE(t, mux, g.basePath+"/"+roomPlay.ID+"/stream", nil)
+			specPlay, cancelSpecPlay, doneSpecPlay := startTrackedSSE(t, mux, g.basePath+"/"+roomPlay.ID+"/stream?token="+url.QueryEscape(outsider.JWT), nil)
 			defer cancelSpecPlay()
 			doJSON(t, mux, http.MethodPost, g.basePath+"/"+roomPlay.ID+"/leave", map[string]any{}, p2Hdrs)
 			if r := doJSON(t, mux, http.MethodGet, g.basePath+"/"+roomPlay.ID, nil, p2Hdrs); r.Code != http.StatusNotFound {
@@ -539,10 +549,10 @@ func TestRematchAfterDeletedSuccessorConcurrentConvergenceAndClosedOldRoomAllFou
 		t.Run(g.name, func(t *testing.T) {
 			st := newTestState(t)
 			mux := newTestMux(st)
-			p1 := createTestGuest(t, mux, "RemHostP1")
-			p2 := createTestGuest(t, mux, "RemGuestP2")
-			p1Hdrs := map[string]string{guestTokenHeader: p1.GuestToken}
-			p2Hdrs := map[string]string{guestTokenHeader: p2.GuestToken}
+			p1 := createTestMember(t, st, "rem_host_p1")
+			p2 := createTestMember(t, st, "rem_member_p2")
+			p1Hdrs := p1.Hdrs
+			p2Hdrs := p2.Hdrs
 
 			room := decodeGenericRoomEnvelope(t, doJSON(t, mux, http.MethodPost, g.basePath, g.createWaitingReq, p1Hdrs).Body.Bytes())
 			doJSON(t, mux, http.MethodPost, g.basePath+"/"+room.ID+"/join", g.joinReq, p2Hdrs)

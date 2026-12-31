@@ -7,7 +7,7 @@ import (
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/state"
 )
 
-func registerBauCuaSSERoute(mux *http.ServeMux, st *state.AppState) {
+func registerBauCuaSSERoute(mux routeRegistrar, st *state.AppState) {
 	mux.HandleFunc("GET /api/minigames/baucua/rooms/{id}/stream", func(w http.ResponseWriter, r *http.Request) {
 		streamBauCuaRoom(w, r, st)
 	})

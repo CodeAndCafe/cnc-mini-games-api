@@ -141,15 +141,31 @@ func forceFinishAnyGameRoom(st *state.AppState, gameName, roomID string) {
 	}
 }
 
+type testMemberCreds struct {
+	ID   string
+	JWT  string
+	Hdrs map[string]string
+}
+
+func createTestMember(t *testing.T, st *state.AppState, username string) testMemberCreds {
+	t.Helper()
+	id, tok := signUserJWT(t, st, username)
+	return testMemberCreds{
+		ID:   id.String(),
+		JWT:  tok,
+		Hdrs: map[string]string{"Authorization": "Bearer " + tok},
+	}
+}
+
 func TestArcadeLobbySummaryAndSSEStreamAllSevenGames(t *testing.T) {
 	st := newTestState(t)
 	mux := newTestMux(st)
-	p1 := createTestGuest(t, mux, "LobbySummaryHost")
-	p2 := createTestGuest(t, mux, "LobbySummaryGuest")
-	p1Hdrs := map[string]string{guestTokenHeader: p1.GuestToken}
-	p2Hdrs := map[string]string{guestTokenHeader: p2.GuestToken}
+	p1 := createTestMember(t, st, "lobby_summary_host")
+	p2 := createTestMember(t, st, "lobby_summary_p2")
+	p1Hdrs := p1.Hdrs
+	p2Hdrs := p2.Hdrs
 
-	// 1. Anonymous GET /api/minigames/lobby returns all 7 game keys with zeros and [] myRooms.
+	// 1. Anonymous GET /api/minigames/lobby returns ONLY the 5 public games with zeros and [] myRooms.
 	recAnon := doJSON(t, mux, http.MethodGet, "/api/minigames/lobby", nil, nil)
 	if recAnon.Code != http.StatusOK {
 		t.Fatalf("GET /api/minigames/lobby anon = %d %s", recAnon.Code, recAnon.Body.String())
@@ -161,19 +177,22 @@ func TestArcadeLobbySummaryAndSSEStreamAllSevenGames(t *testing.T) {
 	if err := json.Unmarshal(recAnon.Body.Bytes(), &anonSummary); err != nil {
 		t.Fatalf("decode anon summary: %v", err)
 	}
-	for _, key := range arcadeLobbyGameOrder {
+	if len(anonSummary.Games) != 5 {
+		t.Fatalf("expected 5 public games in anon lobby summary, got %d (%+v)", len(anonSummary.Games), anonSummary.Games)
+	}
+	for _, key := range []string{"ludo", "chess", "xiangqi", "domino", "go"} {
 		if _, ok := anonSummary.Games[key]; !ok {
-			t.Fatalf("missing game key %q in lobby summary", key)
+			t.Fatalf("missing public game key %q in anon lobby summary", key)
 		}
 	}
 	if anonSummary.TotalOpenRooms != 0 || anonSummary.TotalOnlinePlayers != 0 {
 		t.Fatalf("expected empty summary totals, got %+v", anonSummary)
 	}
 
-	// 2. Start lobby SSE stream authenticated as p1 -> receives initial lobby_update.
+	// 2. Start lobby SSE stream authenticated as member p1 -> receives initial lobby_update.
 	ctx, cancel := context.WithCancel(context.Background())
 	sseRec := newThreadSafeRecorder()
-	sseReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, "/api/minigames/lobby/stream?guestToken="+url.QueryEscape(p1.GuestToken), nil)
+	sseReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, "/api/minigames/lobby/stream?token="+url.QueryEscape(p1.JWT), nil)
 	sseDone := make(chan struct{})
 	go func() {
 		defer close(sseDone)
@@ -255,18 +274,18 @@ func TestQuickJoinAllSevenGames(t *testing.T) {
 		t.Run(g.name, func(t *testing.T) {
 			st := newTestState(t)
 			mux := newTestMux(st)
-			hostA := createTestGuest(t, mux, "QJHostA")
-			hostB := createTestGuest(t, mux, "QJHostB")
-			soloOwner := createTestGuest(t, mux, "QJSoloOwner")
-			creator := createTestGuest(t, mux, "QJCreator")
-			joiner1 := createTestGuest(t, mux, "QJJoiner1")
-			joiner2 := createTestGuest(t, mux, "QJJoiner2")
-			hA := map[string]string{guestTokenHeader: hostA.GuestToken}
-			hB := map[string]string{guestTokenHeader: hostB.GuestToken}
-			hSolo := map[string]string{guestTokenHeader: soloOwner.GuestToken}
-			hCreator := map[string]string{guestTokenHeader: creator.GuestToken}
-			hJ1 := map[string]string{guestTokenHeader: joiner1.GuestToken}
-			hJ2 := map[string]string{guestTokenHeader: joiner2.GuestToken}
+			hostA := createTestMember(t, st, "qj_host_a")
+			hostB := createTestMember(t, st, "qj_host_b")
+			soloOwner := createTestMember(t, st, "qj_solo_owner")
+			creator := createTestMember(t, st, "qj_creator")
+			joiner1 := createTestMember(t, st, "qj_joiner1")
+			joiner2 := createTestMember(t, st, "qj_joiner2")
+			hA := hostA.Hdrs
+			hB := hostB.Hdrs
+			hSolo := soloOwner.Hdrs
+			hCreator := creator.Hdrs
+			hJ1 := joiner1.Hdrs
+			hJ2 := joiner2.Hdrs
 
 			// Create private, password-protected, and solo rooms -> none eligible for quick-join!
 			doJSON(t, mux, http.MethodPost, g.basePath, cloneBody(g.createWaitingReq, map[string]any{"isPrivate": true}), hA)
@@ -345,12 +364,12 @@ func TestRoomPasswordNameSanitizationAndConfigClearAllSevenGames(t *testing.T) {
 		t.Run(g.name, func(t *testing.T) {
 			st := newTestState(t)
 			mux := newTestMux(st)
-			host := createTestGuest(t, mux, "PwHost")
-			guest := createTestGuest(t, mux, "PwGuest")
-			guest2 := createTestGuest(t, mux, "PwGuest2")
-			hHost := map[string]string{guestTokenHeader: host.GuestToken}
-			hGuest := map[string]string{guestTokenHeader: guest.GuestToken}
-			hGuest2 := map[string]string{guestTokenHeader: guest2.GuestToken}
+			host := createTestMember(t, st, "pw_host")
+			guest := createTestMember(t, st, "pw_member1")
+			guest2 := createTestMember(t, st, "pw_member2")
+			hHost := host.Hdrs
+			hGuest := guest.Hdrs
+			hGuest2 := guest2.Hdrs
 
 			recCreate := doJSON(t, mux, http.MethodPost, g.basePath, cloneBody(g.createWaitingReq, map[string]any{
 				"name":     "  Phòng VIP " + g.name + "  ",
@@ -420,12 +439,12 @@ func TestReadyToggleStartGateAndHostKickSSEAllSevenGames(t *testing.T) {
 		t.Run(g.name, func(t *testing.T) {
 			st := newTestState(t)
 			mux := newTestMux(st)
-			host := createTestGuest(t, mux, "KickHost")
-			p2 := createTestGuest(t, mux, "KickGuest")
-			outsider := createTestGuest(t, mux, "KickOutsider")
-			hHost := map[string]string{guestTokenHeader: host.GuestToken}
-			hP2 := map[string]string{guestTokenHeader: p2.GuestToken}
-			hOut := map[string]string{guestTokenHeader: outsider.GuestToken}
+			host := createTestMember(t, st, "kick_host")
+			p2 := createTestMember(t, st, "kick_member")
+			outsider := createTestMember(t, st, "kick_outsider")
+			hHost := host.Hdrs
+			hP2 := p2.Hdrs
+			hOut := outsider.Hdrs
 
 			roomID := decodeGenericRoomEnvelope(t, doJSON(t, mux, http.MethodPost, g.basePath, g.createWaitingReq, hHost).Body.Bytes()).ID
 			doJSON(t, mux, http.MethodPost, g.basePath+"/"+roomID+"/join", g.joinReq, hP2)
@@ -453,26 +472,26 @@ func TestReadyToggleStartGateAndHostKickSSEAllSevenGames(t *testing.T) {
 			}
 
 			// 2. Kick authorization & edge cases
-			if r := doJSON(t, mux, http.MethodPost, g.basePath+"/"+roomID+"/kick", map[string]any{"actorId": host.Profile.ID}, hP2); r.Code != http.StatusForbidden {
+			if r := doJSON(t, mux, http.MethodPost, g.basePath+"/"+roomID+"/kick", map[string]any{"actorId": host.ID}, hP2); r.Code != http.StatusForbidden {
 				t.Fatalf("non-host kick = %d, want 403", r.Code)
 			}
-			if r := doJSON(t, mux, http.MethodPost, g.basePath+"/"+roomID+"/kick", map[string]any{"actorId": host.Profile.ID}, hHost); r.Code != http.StatusBadRequest {
+			if r := doJSON(t, mux, http.MethodPost, g.basePath+"/"+roomID+"/kick", map[string]any{"actorId": host.ID}, hHost); r.Code != http.StatusBadRequest {
 				t.Fatalf("host self-kick = %d, want 400", r.Code)
 			}
-			if r := doJSON(t, mux, http.MethodPost, g.basePath+"/"+roomID+"/kick", map[string]any{"actorId": outsider.Profile.ID}, hHost); r.Code != http.StatusNotFound {
+			if r := doJSON(t, mux, http.MethodPost, g.basePath+"/"+roomID+"/kick", map[string]any{"actorId": outsider.ID}, hHost); r.Code != http.StatusNotFound {
 				t.Fatalf("kick missing target = %d, want 404", r.Code)
 			}
 
 			// 3. Attach P2 SSE stream -> host kicks P2 -> P2 receives event: room_kicked + updated state_update!
-			p2SSE, cancelP2, doneP2 := startTrackedSSE(t, mux, g.basePath+"/"+roomID+"/stream?guestToken="+url.QueryEscape(p2.GuestToken), nil)
-			recKick := doJSON(t, mux, http.MethodPost, g.basePath+"/"+roomID+"/kick", map[string]any{"actorId": p2.Profile.ID}, hHost)
+			p2SSE, cancelP2, doneP2 := startTrackedSSE(t, mux, g.basePath+"/"+roomID+"/stream?token="+url.QueryEscape(p2.JWT), nil)
+			recKick := doJSON(t, mux, http.MethodPost, g.basePath+"/"+roomID+"/kick", map[string]any{"actorId": p2.ID}, hHost)
 			if recKick.Code != http.StatusOK {
 				cancelP2()
 				<-doneP2
 				t.Fatalf("host kick P2 = %d %s", recKick.Code, recKick.Body.String())
 			}
 			afterKick := decodeGenericRoomEnvelope(t, recKick.Body.Bytes())
-			if len(afterKick.Players) != 1 || afterKick.Players[0].ID != host.Profile.ID {
+			if len(afterKick.Players) != 1 || afterKick.Players[0].ID != host.ID {
 				cancelP2()
 				<-doneP2
 				t.Fatalf("expected only host remaining after kick, got %+v", afterKick.Players)
@@ -488,7 +507,7 @@ func TestReadyToggleStartGateAndHostKickSSEAllSevenGames(t *testing.T) {
 			cancelP2()
 			<-doneP2
 			sseRaw := p2SSE.BodyString()
-			if !strings.Contains(sseRaw, "event: room_kicked") || !strings.Contains(sseRaw, p2.Profile.ID) || !strings.Contains(sseRaw, defaultKickReasonVi) {
+			if !strings.Contains(sseRaw, "event: room_kicked") || !strings.Contains(sseRaw, p2.ID) || !strings.Contains(sseRaw, defaultKickReasonVi) {
 				t.Fatalf("expected room_kicked SSE with kickedActorId & reason, got:\n%s", sseRaw)
 			}
 
@@ -506,10 +525,10 @@ func TestReadyToggleStartGateAndHostKickSSEAllSevenGames(t *testing.T) {
 func TestMonopolyConfigAndGunnyDefaultNameConfig(t *testing.T) {
 	st := newTestState(t)
 	mux := newTestMux(st)
-	host := createTestGuest(t, mux, "CfgHost")
-	guest := createTestGuest(t, mux, "CfgGuest")
-	hHost := map[string]string{guestTokenHeader: host.GuestToken}
-	hGuest := map[string]string{guestTokenHeader: guest.GuestToken}
+	host := createTestMember(t, st, "cfg_host")
+	guest := createTestMember(t, st, "cfg_member")
+	hHost := host.Hdrs
+	hGuest := guest.Hdrs
 
 	// Monopoly /config
 	recM := doJSON(t, mux, http.MethodPost, "/api/minigames/monopoly/rooms", map[string]any{
@@ -589,10 +608,10 @@ func TestMonopolyConfigAndGunnyDefaultNameConfig(t *testing.T) {
 func TestBomberStepAISecurityGuardAndSoloFilterHygiene(t *testing.T) {
 	st := newTestState(t)
 	mux := newTestMux(st)
-	host := createTestGuest(t, mux, "SecHost")
-	outsider := createTestGuest(t, mux, "SecOutsider")
-	hHost := map[string]string{guestTokenHeader: host.GuestToken}
-	hOut := map[string]string{guestTokenHeader: outsider.GuestToken}
+	host := createTestMember(t, st, "sec_host")
+	outsider := createTestMember(t, st, "sec_outsider")
+	hHost := host.Hdrs
+	hOut := outsider.Hdrs
 
 	// 1. Bomber step-ai & action reject non-members with 403!
 	recCreate := doJSON(t, mux, http.MethodPost, "/api/minigames/bomber/rooms", map[string]any{
@@ -623,11 +642,11 @@ func TestBomberStepAISecurityGuardAndSoloFilterHygiene(t *testing.T) {
 		}
 		st2 := newTestState(t)
 		mux2 := newTestMux(st2)
-		h1 := createTestGuest(t, mux2, "SoloOwner")
-		h2 := createTestGuest(t, mux2, "OtherViewer")
-		doJSON(t, mux2, http.MethodPost, g.basePath, g.createSoloReq, map[string]string{guestTokenHeader: h1.GuestToken})
+		h1 := createTestMember(t, st2, "solo_owner")
+		h2 := createTestMember(t, st2, "other_viewer")
+		doJSON(t, mux2, http.MethodPost, g.basePath, g.createSoloReq, h1.Hdrs)
 
-		viewerList := decodeGenericRoomList(t, doJSON(t, mux2, http.MethodGet, g.basePath, nil, map[string]string{guestTokenHeader: h2.GuestToken}).Body.Bytes())
+		viewerList := decodeGenericRoomList(t, doJSON(t, mux2, http.MethodGet, g.basePath, nil, h2.Hdrs).Body.Bytes())
 		if len(viewerList) != 0 {
 			t.Fatalf("%s leaked solo AI waiting room to other viewer: %+v", g.name, viewerList)
 		}
@@ -640,19 +659,19 @@ func TestDisconnectReclaimAndPermanentLeaveAcrossSixGames(t *testing.T) {
 		t.Run(g.name, func(t *testing.T) {
 			st := newTestState(t)
 			mux := newTestMux(st)
-			p1 := createTestGuest(t, mux, "ReclaimHost")
-			p2 := createTestGuest(t, mux, "ReclaimGuest")
-			h1 := map[string]string{guestTokenHeader: p1.GuestToken}
-			h2 := map[string]string{guestTokenHeader: p2.GuestToken}
+			p1 := createTestMember(t, st, "reclaim_host")
+			p2 := createTestMember(t, st, "reclaim_member")
+			h1 := p1.Hdrs
+			h2 := p2.Hdrs
 
 			roomID := decodeGenericRoomEnvelope(t, doJSON(t, mux, http.MethodPost, g.basePath, g.createWaitingReq, h1).Body.Bytes()).ID
 			doJSON(t, mux, http.MethodPost, g.basePath+"/"+roomID+"/join", g.joinReq, h2)
 			doJSON(t, mux, http.MethodPost, g.basePath+"/"+roomID+"/start", g.startReq, h1)
 
 			// Attach P1 & P2 SSE; P2 disconnects -> sweep at +61s converts P2 to reclaimable bot takeover!
-			_, cancel1, done1 := startTrackedSSE(t, mux, g.basePath+"/"+roomID+"/stream?guestToken="+url.QueryEscape(p1.GuestToken), nil)
+			_, cancel1, done1 := startTrackedSSE(t, mux, g.basePath+"/"+roomID+"/stream?token="+url.QueryEscape(p1.JWT), nil)
 			defer func() { cancel1(); <-done1 }()
-			_, cancel2, done2 := startTrackedSSE(t, mux, g.basePath+"/"+roomID+"/stream?guestToken="+url.QueryEscape(p2.GuestToken), nil)
+			_, cancel2, done2 := startTrackedSSE(t, mux, g.basePath+"/"+roomID+"/stream?token="+url.QueryEscape(p2.JWT), nil)
 			cancel2()
 			<-done2
 
@@ -700,10 +719,10 @@ func TestRematchGhostRoomCleanupAllSevenGames(t *testing.T) {
 		t.Run(g.name, func(t *testing.T) {
 			st := newTestState(t)
 			mux := newTestMux(st)
-			p1 := createTestGuest(t, mux, "GhostHost")
-			p2 := createTestGuest(t, mux, "GhostGuest")
-			h1 := map[string]string{guestTokenHeader: p1.GuestToken}
-			h2 := map[string]string{guestTokenHeader: p2.GuestToken}
+			p1 := createTestMember(t, st, "ghost_host")
+			p2 := createTestMember(t, st, "ghost_member")
+			h1 := p1.Hdrs
+			h2 := p2.Hdrs
 
 			// Finish 2-player match F1.
 			f1ID := decodeGenericRoomEnvelope(t, doJSON(t, mux, http.MethodPost, g.basePath, g.createWaitingReq, h1).Body.Bytes()).ID
@@ -737,7 +756,7 @@ func TestRematchGhostRoomCleanupAllSevenGames(t *testing.T) {
 				t.Fatalf("%s rematch p2 = %d %s", g.name, recRem2.Code, recRem2.Body.String())
 			}
 			sweepAllRooms(st, time.Now().UTC().Add(125*time.Second))
-			if r := doJSON(t, mux, http.MethodGet, g.basePath+"/"+f1ID, nil, nil); r.Code != http.StatusNotFound {
+			if r := doJSON(t, mux, http.MethodGet, g.basePath+"/"+f1ID, nil, h1); r.Code != http.StatusNotFound {
 				t.Fatalf("%s expected old finished F1 reaped after 2m inactivity once players moved to rematch, got %d", g.name, r.Code)
 			}
 		})

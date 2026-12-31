@@ -137,15 +137,19 @@ func registerLobbySSERoute(mux *http.ServeMux, st *state.AppState) {
 	})
 }
 
-func buildArcadeLobbySummary(st *state.AppState, callerID string) ArcadeLobbySummaryDTO {
-	games := make(map[string]ArcadeLobbyGameStatsDTO, len(arcadeLobbyGameOrder))
-	for _, key := range arcadeLobbyGameOrder {
+func buildArcadeLobbySummary(st *state.AppState, callerID string, includeRestricted bool) ArcadeLobbySummaryDTO {
+	visibleOrder := arcadeLobbyGameOrder
+	if !includeRestricted {
+		visibleOrder = []string{"ludo", "chess", "xiangqi", "domino", "go"}
+	}
+	games := make(map[string]ArcadeLobbyGameStatsDTO, len(visibleOrder))
+	for _, key := range visibleOrder {
 		games[key] = ArcadeLobbyGameStatsDTO{}
 	}
 	var mySortable []myRoomSortable
 
 	// 1. Monopoly
-	{
+	if includeRestricted {
 		var stats ArcadeLobbyGameStatsDTO
 		for _, rm := range managerForState(st).roomIndex.snapshotList() {
 			rm.mu.Lock()
@@ -193,7 +197,7 @@ func buildArcadeLobbySummary(st *state.AppState, callerID string) ArcadeLobbySum
 	}
 
 	// 2. Gunny
-	{
+	if includeRestricted {
 		var stats ArcadeLobbyGameStatsDTO
 		for _, rm := range gunnyManagerForState(st).roomIndex.snapshotList() {
 			rm.mu.Lock()
@@ -245,7 +249,7 @@ func buildArcadeLobbySummary(st *state.AppState, callerID string) ArcadeLobbySum
 	}
 
 	// 3. UNO
-	{
+	if includeRestricted {
 		var stats ArcadeLobbyGameStatsDTO
 		for _, rm := range unoManagerForState(st).roomIndex.snapshotList() {
 			rm.mu.RLock()
@@ -292,7 +296,7 @@ func buildArcadeLobbySummary(st *state.AppState, callerID string) ArcadeLobbySum
 	}
 
 	// 4. Exploding Kittens
-	{
+	if includeRestricted {
 		var stats ArcadeLobbyGameStatsDTO
 		for _, rm := range kittensManagerForState(st).roomIndex.snapshotList() {
 			rm.mu.RLock()
@@ -339,7 +343,7 @@ func buildArcadeLobbySummary(st *state.AppState, callerID string) ArcadeLobbySum
 	}
 
 	// 5. Bomber
-	{
+	if includeRestricted {
 		var stats ArcadeLobbyGameStatsDTO
 		for _, rm := range bomberManagerForState(st).roomIndex.snapshotList() {
 			rm.mu.RLock()
@@ -434,7 +438,7 @@ func buildArcadeLobbySummary(st *state.AppState, callerID string) ArcadeLobbySum
 	}
 
 	// 7. Bau Cua
-	{
+	if includeRestricted {
 		var stats ArcadeLobbyGameStatsDTO
 		for _, rm := range bauCuaManagerForState(st).roomIndex.snapshotList() {
 			rm.mu.RLock()
@@ -481,7 +485,7 @@ func buildArcadeLobbySummary(st *state.AppState, callerID string) ArcadeLobbySum
 	}
 
 	// 8. Sky Garden (Vuon May)
-	{
+	if includeRestricted {
 		var stats ArcadeLobbyGameStatsDTO
 		for _, rm := range skyGardenManagerForState(st).roomIndex.snapshotList() {
 			rm.mu.RLock()
@@ -576,7 +580,7 @@ func buildArcadeLobbySummary(st *state.AppState, callerID string) ArcadeLobbySum
 
 	totalOpen := 0
 	totalOnline := 0
-	for _, key := range arcadeLobbyGameOrder {
+	for _, key := range visibleOrder {
 		g := games[key]
 		totalOpen += g.OpenRooms
 		totalOnline += g.PlayersOnline
@@ -606,8 +610,12 @@ func lobbySummariesEqual(a, b ArcadeLobbySummaryDTO) bool {
 	if a.TotalOpenRooms != b.TotalOpenRooms || a.TotalOnlinePlayers != b.TotalOnlinePlayers {
 		return false
 	}
-	for _, key := range arcadeLobbyGameOrder {
-		if a.Games[key] != b.Games[key] {
+	if len(a.Games) != len(b.Games) {
+		return false
+	}
+	for key, av := range a.Games {
+		bv, ok := b.Games[key]
+		if !ok || av != bv {
 			return false
 		}
 	}
@@ -636,7 +644,7 @@ func getArcadeLobbySummary(w http.ResponseWriter, r *http.Request, st *state.App
 	if ident != nil {
 		callerID = ident.PlayerID.String()
 	}
-	summary := buildArcadeLobbySummary(st, callerID)
+	summary := buildArcadeLobbySummary(st, callerID, isRegisteredMember(ident))
 	apperr.SetCacheControl(w, apperr.CacheControlPrivateNoStore)
 	apperr.WriteExpressJSON(w, http.StatusOK, summary)
 }
@@ -655,6 +663,7 @@ func streamArcadeLobby(w http.ResponseWriter, r *http.Request, st *state.AppStat
 	if ident != nil {
 		callerID = ident.PlayerID.String()
 	}
+	includeRestricted := isRegisteredMember(ident)
 
 	var shutdownCh <-chan struct{}
 	if st != nil && st.Realtime != nil {
@@ -683,7 +692,7 @@ func streamArcadeLobby(w http.ResponseWriter, r *http.Request, st *state.AppStat
 		return
 	}
 
-	last := buildArcadeLobbySummary(st, callerID)
+	last := buildArcadeLobbySummary(st, callerID, includeRestricted)
 	if encoded, err := apperr.MarshalJSONNoEscape(last); err == nil {
 		if writeErr := writeMinigameSSEEvent(w, flush, "lobby_update", string(encoded)); writeErr != nil {
 			return
@@ -723,7 +732,7 @@ func streamArcadeLobby(w http.ResponseWriter, r *http.Request, st *state.AppStat
 		case <-debounceCh:
 			debounceTimer = nil
 			debounceCh = nil
-			next := buildArcadeLobbySummary(st, callerID)
+			next := buildArcadeLobbySummary(st, callerID, includeRestricted)
 			if lobbySummariesEqual(last, next) {
 				continue
 			}

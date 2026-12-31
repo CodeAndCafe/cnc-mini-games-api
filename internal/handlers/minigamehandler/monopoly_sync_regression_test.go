@@ -19,12 +19,12 @@ import (
 func TestMonopolyDisconnectBotTakeoverReclaimVsPermanentLeave(t *testing.T) {
 	st := newTestState(t)
 	mux := newTestMux(st)
-	p1 := createTestGuest(t, mux, "HostHuman")
-	p2 := createTestGuest(t, mux, "PeerHuman")
-	outsider := createTestGuest(t, mux, "Spectator")
-	p1Hdrs := map[string]string{guestTokenHeader: p1.GuestToken}
-	p2Hdrs := map[string]string{guestTokenHeader: p2.GuestToken}
-	outHdrs := map[string]string{guestTokenHeader: outsider.GuestToken}
+	p1 := createTestMember(t, st, "host_human")
+	p2 := createTestMember(t, st, "peer_human")
+	outsider := createTestMember(t, st, "monopoly_spectator")
+	p1Hdrs := p1.Hdrs
+	p2Hdrs := p2.Hdrs
+	outHdrs := outsider.Hdrs
 
 	recCreate := doJSON(t, mux, http.MethodPost, "/api/minigames/monopoly/rooms", map[string]any{
 		"mode":       "online_pvp",
@@ -36,8 +36,8 @@ func TestMonopolyDisconnectBotTakeoverReclaimVsPermanentLeave(t *testing.T) {
 	}
 	var created roomEnvelopeResponse
 	_ = json.Unmarshal(recCreate.Body.Bytes(), &created)
-	if created.Room.MyActorID == nil || *created.Room.MyActorID != p1.Profile.ID {
-		t.Fatalf("expected myActorId=%s on create, got %v", p1.Profile.ID, created.Room.MyActorID)
+	if created.Room.MyActorID == nil || *created.Room.MyActorID != p1.ID {
+		t.Fatalf("expected myActorId=%s on create, got %v", p1.ID, created.Room.MyActorID)
 	}
 
 	doJSON(t, mux, http.MethodPost, "/api/minigames/monopoly/rooms/"+created.Room.Code+"/join", map[string]any{"tokenId": "lotus"}, p2Hdrs)
@@ -51,8 +51,8 @@ func TestMonopolyDisconnectBotTakeoverReclaimVsPermanentLeave(t *testing.T) {
 	}
 
 	// Both connect SSE, then P1 drops SSE for >60s -> reversible bot takeover!
-	_, cancelP1, doneP1 := startTrackedSSE(t, mux, "/api/minigames/monopoly/rooms/"+created.Room.ID+"/stream?guestToken="+url.QueryEscape(p1.GuestToken), nil)
-	_, cancelP2, doneP2 := startTrackedSSE(t, mux, "/api/minigames/monopoly/rooms/"+created.Room.ID+"/stream?guestToken="+url.QueryEscape(p2.GuestToken), nil)
+	_, cancelP1, doneP1 := startTrackedSSE(t, mux, "/api/minigames/monopoly/rooms/"+created.Room.ID+"/stream?token="+url.QueryEscape(p1.JWT), nil)
+	_, cancelP2, doneP2 := startTrackedSSE(t, mux, "/api/minigames/monopoly/rooms/"+created.Room.ID+"/stream?token="+url.QueryEscape(p2.JWT), nil)
 	defer cancelP2()
 
 	cancelP1()
@@ -67,7 +67,7 @@ func TestMonopolyDisconnectBotTakeoverReclaimVsPermanentLeave(t *testing.T) {
 	}
 	var gp1 *PlayerStateDTO
 	for i := range p2View.Room.GameState.Players {
-		if p2View.Room.GameState.Players[i].ID == p1.Profile.ID {
+		if p2View.Room.GameState.Players[i].ID == p1.ID {
 			gp1 = &p2View.Room.GameState.Players[i]
 		}
 	}
@@ -83,7 +83,7 @@ func TestMonopolyDisconnectBotTakeoverReclaimVsPermanentLeave(t *testing.T) {
 	}
 
 	// P1 reconnects via authenticated SSE -> AUTOMATICALLY restores human control + system notice!
-	_, cancelP1Back, doneP1Back := startTrackedSSE(t, mux, "/api/minigames/monopoly/rooms/"+created.Room.ID+"/stream?guestToken="+url.QueryEscape(p1.GuestToken), nil)
+	_, cancelP1Back, doneP1Back := startTrackedSSE(t, mux, "/api/minigames/monopoly/rooms/"+created.Room.ID+"/stream?token="+url.QueryEscape(p1.JWT), nil)
 	defer func() {
 		cancelP1Back()
 		waitDone(t, doneP1Back, "p1 reconnect SSE close")
@@ -91,11 +91,11 @@ func TestMonopolyDisconnectBotTakeoverReclaimVsPermanentLeave(t *testing.T) {
 
 	var afterReclaim roomEnvelopeResponse
 	_ = json.Unmarshal(doJSON(t, mux, http.MethodGet, "/api/minigames/monopoly/rooms/"+created.Room.ID, nil, p1Hdrs).Body.Bytes(), &afterReclaim)
-	if afterReclaim.Room.MyActorID == nil || *afterReclaim.Room.MyActorID != p1.Profile.ID {
-		t.Fatalf("expected myActorId=%s after reclaim, got %v", p1.Profile.ID, afterReclaim.Room.MyActorID)
+	if afterReclaim.Room.MyActorID == nil || *afterReclaim.Room.MyActorID != p1.ID {
+		t.Fatalf("expected myActorId=%s after reclaim, got %v", p1.ID, afterReclaim.Room.MyActorID)
 	}
-	if afterReclaim.Room.Players[0].PlayerType != monopoly.PlayerTypeGuest || afterReclaim.Room.Players[0].IsBotTakeover || !afterReclaim.Room.Players[0].Connected {
-		t.Fatalf("expected P1 restored to guest human after SSE reconnect, got %+v", afterReclaim.Room.Players[0])
+	if afterReclaim.Room.Players[0].PlayerType != monopoly.PlayerTypeUser || afterReclaim.Room.Players[0].IsBotTakeover || !afterReclaim.Room.Players[0].Connected {
+		t.Fatalf("expected P1 restored to user human after SSE reconnect, got %+v", afterReclaim.Room.Players[0])
 	}
 	foundNotice := false
 	for _, ev := range afterReclaim.Room.GameState.Events {
@@ -184,8 +184,8 @@ func TestMonopolyLaggedSSEEmitsDirectSnapshotAndDTOStabilityAndCaching(t *testin
 	// 2. DTO caching per Version, 50-event wire tail cap, stable event timestamps & HasRolledThisTurn!
 	st := newTestState(t)
 	mux := newTestMux(st)
-	p1 := createTestGuest(t, mux, "CacheHost")
-	p1Hdrs := map[string]string{guestTokenHeader: p1.GuestToken}
+	p1 := createTestMember(t, st, "cache_host")
+	p1Hdrs := p1.Hdrs
 	rec := doJSON(t, mux, http.MethodPost, "/api/minigames/monopoly/rooms", map[string]any{
 		"mode":       "solo_ai",
 		"maxPlayers": 2,
@@ -197,17 +197,17 @@ func TestMonopolyLaggedSSEEmitsDirectSnapshotAndDTOStabilityAndCaching(t *testin
 	rm := managerForState(st).getRoom(env.Room.ID)
 	rm.mu.Lock()
 	for i := 0; i < 75; i++ {
-		rm.Game.AppendSystemNotice(p1.Profile.ID, "Event tick")
+		rm.Game.AppendSystemNotice(p1.ID, "Event tick")
 	}
 	rm.Game.HasRolledThisTurn = true
 	rm.Game.Phase = monopoly.PhasePostRoll
 	rm.Game.PendingTrade = &monopoly.TradeOffer{
-		ID: "tr-1", FromPlayerID: p1.Profile.ID, ToPlayerID: rm.Game.Players[1].ID,
+		ID: "tr-1", FromPlayerID: p1.ID, ToPlayerID: rm.Game.Players[1].ID,
 		OfferCash: 100, Status: "pending", CreatedAt: "2026-12-30T00:00:00.000Z",
 	}
 	rm.Version++
 	rm.cachedGameDTO = nil
-	snap1 := rm.snapshotLockedFor(p1.Profile.ID)
+	snap1 := rm.snapshotLockedFor(p1.ID)
 	snap2 := rm.snapshotLockedFor("")
 	if snap1.GameState != snap2.GameState {
 		rm.mu.Unlock()
@@ -230,7 +230,7 @@ func TestMonopolyLaggedSSEEmitsDirectSnapshotAndDTOStabilityAndCaching(t *testin
 	rm.UpdatedAt = rm.UpdatedAt.Add(5 * time.Minute)
 	rm.Version++
 	rm.cachedGameDTO = nil
-	snap3 := rm.snapshotLockedFor(p1.Profile.ID)
+	snap3 := rm.snapshotLockedFor(p1.ID)
 	rm.mu.Unlock()
 
 	if snap3.GameState.Events[0].Timestamp != firstEvTS {

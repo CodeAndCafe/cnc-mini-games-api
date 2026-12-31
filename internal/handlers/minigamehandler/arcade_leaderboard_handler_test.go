@@ -136,6 +136,7 @@ func TestArcadeLeaderboardAndProfileRanksHandlers(t *testing.T) {
 	// --- Verify Gunny v2 (mode=boss_rush vs mode=pvp_4p_ffa, sort=total_kills, search, rankTier) ---
 	{
 		req := httptest.NewRequest(http.MethodGet, "/api/minigames/gunny/leaderboard?mode=boss_rush&sort=total_kills", nil)
+		req.Header.Set("Authorization", "Bearer "+user1Token)
 		rr := httptest.NewRecorder()
 		mux.ServeHTTP(rr, req)
 		if rr.Code != http.StatusOK {
@@ -148,6 +149,7 @@ func TestArcadeLeaderboardAndProfileRanksHandlers(t *testing.T) {
 		}
 
 		reqFFA := httptest.NewRequest(http.MethodGet, "/api/minigames/gunny/leaderboard?mode=pvp_4p_ffa", nil)
+		reqFFA.Header.Set("Authorization", "Bearer "+user1Token)
 		rrFFA := httptest.NewRecorder()
 		mux.ServeHTTP(rrFFA, reqFFA)
 		var bodyFFA mgmodel.GunnyLeaderboardResponse
@@ -160,6 +162,7 @@ func TestArcadeLeaderboardAndProfileRanksHandlers(t *testing.T) {
 	// --- Verify UNO 0-win player in mode=no_mercy + sort=mercy_kos ---
 	{
 		req := httptest.NewRequest(http.MethodGet, "/api/minigames/uno/leaderboard?mode=no_mercy&sort=mercy_kos", nil)
+		req.Header.Set("Authorization", "Bearer "+user1Token)
 		rr := httptest.NewRecorder()
 		mux.ServeHTTP(rr, req)
 		var body mgmodel.UnoLeaderboardResponse
@@ -172,6 +175,7 @@ func TestArcadeLeaderboardAndProfileRanksHandlers(t *testing.T) {
 	// --- Verify Kittens 0-win player in mode=chaos + sort=combos_played ---
 	{
 		req := httptest.NewRequest(http.MethodGet, "/api/minigames/kittens/leaderboard?mode=chaos&sort=combos_played", nil)
+		req.Header.Set("Authorization", "Bearer "+user1Token)
 		rr := httptest.NewRecorder()
 		mux.ServeHTTP(rr, req)
 		var body mgmodel.KittensLeaderboardResponse
@@ -184,6 +188,7 @@ func TestArcadeLeaderboardAndProfileRanksHandlers(t *testing.T) {
 	// --- Verify Bomber mode=online_pvp & mode=ai_battle + myEntry search-rank preservation ---
 	{
 		req := httptest.NewRequest(http.MethodGet, "/api/minigames/bomber/leaderboard?mode=online_pvp", nil)
+		req.Header.Set("Authorization", "Bearer "+user1Token)
 		rr := httptest.NewRecorder()
 		mux.ServeHTTP(rr, req)
 		var body mgmodel.BomberLeaderboardResponse
@@ -235,8 +240,9 @@ func TestArcadeLeaderboardAndProfileRanksHandlers(t *testing.T) {
 		if body.MyEntry == nil || body.MyEntry.PlayerID != user1ID.String() || body.MyEntry.GamesPlayedCount != 4 || body.MyEntry.RankTier.ID == "" {
 			t.Fatalf("unexpected global myEntry: %+v", body.MyEntry)
 		}
-		// Check game filter + member filter (accepting registered alias)
+		// Check game filter + member filter (accepting registered alias; requires member auth for restricted game uno)
 		reqGame := httptest.NewRequest(http.MethodGet, "/api/minigames/leaderboard?filter=registered&game=uno", nil)
+		reqGame.Header.Set("Authorization", "Bearer "+user1Token)
 		rrGame := httptest.NewRecorder()
 		mux.ServeHTTP(rrGame, reqGame)
 		var bodyGame mgmodel.ArcadeLeaderboardResponse
@@ -246,9 +252,9 @@ func TestArcadeLeaderboardAndProfileRanksHandlers(t *testing.T) {
 		}
 	}
 
-	// --- Verify GET /api/minigames/profile/ranks (anonymous, guest via X-Minigame-Guest-Token, guest via ?guestToken=, registered JWT) ---
+	// --- Verify GET /api/minigames/profile/ranks (anonymous/guest scoped to 5 public games; registered JWT gets all 12) ---
 	{
-		// 1) Anonymous: overall=nil, all 6 games ranked=false, rank=0
+		// 1) Anonymous: overall=nil, only 5 public games exposed (ranked=false, rank=0; totalArcadePlayers=1 from public ludo)
 		rrAnon := httptest.NewRecorder()
 		mux.ServeHTTP(rrAnon, httptest.NewRequest(http.MethodGet, "/api/minigames/profile/ranks", nil))
 		if rrAnon.Code != http.StatusOK {
@@ -256,27 +262,27 @@ func TestArcadeLeaderboardAndProfileRanksHandlers(t *testing.T) {
 		}
 		var anon mgmodel.ProfileRanksResponse
 		_ = json.Unmarshal(rrAnon.Body.Bytes(), &anon)
-		if anon.Overall != nil || anon.TotalArcadePlayers != 3 || len(anon.Games) != 12 {
+		if anon.Overall != nil || anon.TotalArcadePlayers != 1 || len(anon.Games) != len(mgmodel.PublicArcadeGames) {
 			t.Fatalf("unexpected anon profile ranks: %+v", anon)
 		}
-		for _, g := range mgmodel.AllArcadeGames {
+		for _, g := range mgmodel.PublicArcadeGames {
 			if anon.Games[g].Ranked || anon.Games[g].Rank != 0 {
-				t.Fatalf("expected unranked rank=0 for anon game %s, got %+v", g, anon.Games[g])
+				t.Fatalf("expected unranked rank=0 for anon public game %s, got %+v", g, anon.Games[g])
 			}
 		}
 
-		// 2) Guest via X-Minigame-Guest-Token header (ranked in 5 games, unranked rank=0 in uno)
+		// 2) Guest via X-Minigame-Guest-Token header (sees only 5 public games; ranked in ludo)
 		reqGuestHdr := httptest.NewRequest(http.MethodGet, "/api/minigames/profile/ranks", nil)
 		reqGuestHdr.Header.Set("X-Minigame-Guest-Token", guestToken)
 		rrGuestHdr := httptest.NewRecorder()
 		mux.ServeHTTP(rrGuestHdr, reqGuestHdr)
 		var gResp mgmodel.ProfileRanksResponse
 		_ = json.Unmarshal(rrGuestHdr.Body.Bytes(), &gResp)
-		if gResp.Overall == nil || gResp.Overall.PlayerID != guestID.String() || gResp.Overall.GamesPlayedCount != 5 {
-			t.Fatalf("unexpected guest header profile ranks: %+v", gResp.Overall)
+		if gResp.Overall == nil || gResp.Overall.PlayerID != guestID.String() || gResp.Overall.GamesPlayedCount != 1 || len(gResp.Games) != len(mgmodel.PublicArcadeGames) {
+			t.Fatalf("unexpected guest header profile ranks: %+v", gResp)
 		}
-		if gResp.Games["uno"].Ranked || gResp.Games["uno"].Rank != 0 {
-			t.Fatalf("expected guest uno rank=0, got %+v", gResp.Games["uno"])
+		if _, leaked := gResp.Games["uno"]; leaked {
+			t.Fatalf("guest profile ranks leaked restricted game uno: %+v", gResp.Games)
 		}
 		if !gResp.Games["ludo"].Ranked || gResp.Games["ludo"].Rank != 1 || gResp.Games["ludo"].TotalPlayers != 1 {
 			t.Fatalf("expected guest ludo rank=1/1, got %+v", gResp.Games["ludo"])
@@ -287,18 +293,18 @@ func TestArcadeLeaderboardAndProfileRanksHandlers(t *testing.T) {
 		mux.ServeHTTP(rrGuestQ, httptest.NewRequest(http.MethodGet, "/api/minigames/profile/ranks?guestToken="+guestToken, nil))
 		var gQResp mgmodel.ProfileRanksResponse
 		_ = json.Unmarshal(rrGuestQ.Body.Bytes(), &gQResp)
-		if gQResp.Overall == nil || gQResp.Overall.PlayerID != guestID.String() {
+		if gQResp.Overall == nil || gQResp.Overall.PlayerID != guestID.String() || len(gQResp.Games) != len(mgmodel.PublicArcadeGames) {
 			t.Fatalf("expected guest query param profile ranks, got %+v", gQResp)
 		}
 
-		// 4) Registered user via Bearer JWT
+		// 4) Registered user via Bearer JWT (gets full 12 games)
 		reqUser := httptest.NewRequest(http.MethodGet, "/api/minigames/profile/ranks", nil)
 		reqUser.Header.Set("Authorization", "Bearer "+user1Token)
 		rrUser := httptest.NewRecorder()
 		mux.ServeHTTP(rrUser, reqUser)
 		var uResp mgmodel.ProfileRanksResponse
 		_ = json.Unmarshal(rrUser.Body.Bytes(), &uResp)
-		if uResp.Overall == nil || uResp.Overall.PlayerID != user1ID.String() || uResp.Games["gunny"].Rank != 1 || uResp.Games["kittens"].Rank != 0 {
+		if uResp.Overall == nil || uResp.Overall.PlayerID != user1ID.String() || len(uResp.Games) != 12 || uResp.Games["gunny"].Rank != 1 || uResp.Games["kittens"].Rank != 0 {
 			t.Fatalf("unexpected user profile ranks: %+v", uResp)
 		}
 	}

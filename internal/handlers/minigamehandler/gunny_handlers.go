@@ -15,7 +15,7 @@ import (
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/state"
 )
 
-func registerGunnyJSONRoutes(mux *http.ServeMux, st *state.AppState) {
+func registerGunnyJSONRoutes(mux routeRegistrar, st *state.AppState) {
 	mux.HandleFunc("GET /api/minigames/gunny/rooms", func(w http.ResponseWriter, r *http.Request) {
 		listGunnyRooms(w, r, st)
 	})

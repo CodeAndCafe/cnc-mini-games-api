@@ -37,76 +37,79 @@ func RegisterJSONRoutes(mux *http.ServeMux, st *state.AppState) {
 		getArcadeProfileRanks(w, r, st)
 	})
 
-	mux.HandleFunc("GET /api/minigames/monopoly/rooms", func(w http.ResponseWriter, r *http.Request) {
+	gated := autoGatedRegistrar{mux: mux, st: st, allowQueryToken: false}
+
+	gated.HandleFunc("GET /api/minigames/monopoly/rooms", func(w http.ResponseWriter, r *http.Request) {
 		listRooms(w, r, st)
 	})
-	mux.HandleFunc("POST /api/minigames/monopoly/rooms", func(w http.ResponseWriter, r *http.Request) {
+	gated.HandleFunc("POST /api/minigames/monopoly/rooms", func(w http.ResponseWriter, r *http.Request) {
 		createRoom(w, r, st)
 	})
-	mux.HandleFunc("GET /api/minigames/monopoly/rooms/{id}", func(w http.ResponseWriter, r *http.Request) {
+	gated.HandleFunc("GET /api/minigames/monopoly/rooms/{id}", func(w http.ResponseWriter, r *http.Request) {
 		getRoom(w, r, st)
 	})
-	mux.HandleFunc("DELETE /api/minigames/monopoly/rooms/{id}", func(w http.ResponseWriter, r *http.Request) {
+	gated.HandleFunc("DELETE /api/minigames/monopoly/rooms/{id}", func(w http.ResponseWriter, r *http.Request) {
 		deleteMonopolyRoom(w, r, st)
 	})
-	mux.HandleFunc("POST /api/minigames/monopoly/rooms/{id}/join", func(w http.ResponseWriter, r *http.Request) {
+	gated.HandleFunc("POST /api/minigames/monopoly/rooms/{id}/join", func(w http.ResponseWriter, r *http.Request) {
 		joinRoom(w, r, st)
 	})
-	mux.HandleFunc("POST /api/minigames/monopoly/rooms/{id}/start", func(w http.ResponseWriter, r *http.Request) {
+	gated.HandleFunc("POST /api/minigames/monopoly/rooms/{id}/start", func(w http.ResponseWriter, r *http.Request) {
 		startRoom(w, r, st)
 	})
-	mux.HandleFunc("POST /api/minigames/monopoly/rooms/{id}/rematch", func(w http.ResponseWriter, r *http.Request) {
+	gated.HandleFunc("POST /api/minigames/monopoly/rooms/{id}/rematch", func(w http.ResponseWriter, r *http.Request) {
 		rematchMonopolyRoom(w, r, st)
 	})
-	mux.HandleFunc("POST /api/minigames/monopoly/rooms/{id}/action", func(w http.ResponseWriter, r *http.Request) {
+	gated.HandleFunc("POST /api/minigames/monopoly/rooms/{id}/action", func(w http.ResponseWriter, r *http.Request) {
 		submitAction(w, r, st)
 	})
-	mux.HandleFunc("POST /api/minigames/monopoly/rooms/{id}/step-ai", func(w http.ResponseWriter, r *http.Request) {
+	gated.HandleFunc("POST /api/minigames/monopoly/rooms/{id}/step-ai", func(w http.ResponseWriter, r *http.Request) {
 		stepAI(w, r, st)
 	})
-	mux.HandleFunc("POST /api/minigames/monopoly/rooms/{id}/leave", func(w http.ResponseWriter, r *http.Request) {
+	gated.HandleFunc("POST /api/minigames/monopoly/rooms/{id}/leave", func(w http.ResponseWriter, r *http.Request) {
 		leaveRoom(w, r, st)
 	})
 
-	mux.HandleFunc("GET /api/minigames/monopoly/leaderboard", func(w http.ResponseWriter, r *http.Request) {
+	gated.HandleFunc("GET /api/minigames/monopoly/leaderboard", func(w http.ResponseWriter, r *http.Request) {
 		getLeaderboard(w, r, st)
 	})
-	mux.HandleFunc("GET /api/minigames/monopoly/history", func(w http.ResponseWriter, r *http.Request) {
+	gated.HandleFunc("GET /api/minigames/monopoly/history", func(w http.ResponseWriter, r *http.Request) {
 		getHistory(w, r, st)
 	})
 
-	registerGunnyJSONRoutes(mux, st)
-	registerUnoJSONRoutes(mux, st)
-	registerKittensJSONRoutes(mux, st)
-	registerBomberJSONRoutes(mux, st)
+	registerGunnyJSONRoutes(gated, st)
+	registerUnoJSONRoutes(gated, st)
+	registerKittensJSONRoutes(gated, st)
+	registerBomberJSONRoutes(gated, st)
 	registerLudoJSONRoutes(mux, st)
-	registerBauCuaJSONRoutes(mux, st)
-	registerSkyGardenJSONRoutes(mux, st)
+	registerBauCuaJSONRoutes(gated, st)
+	registerSkyGardenJSONRoutes(gated, st)
 	registerBoardJSONRoutes(mux, st)
-	registerLobbyControlRoutes(mux, st)
+	registerLobbyControlRoutes(gated, st)
 }
 
 // RegisterSSERoutes mounts uncompressed Mini Game SSE stream routes on sseMux.
 func RegisterSSERoutes(mux *http.ServeMux, st *state.AppState) {
+	gatedSSE := autoGatedRegistrar{mux: mux, st: st, allowQueryToken: true}
 	registerLobbySSERoute(mux, st)
-	mux.HandleFunc("GET /api/minigames/monopoly/rooms/{id}/stream", func(w http.ResponseWriter, r *http.Request) {
+	gatedSSE.HandleFunc("GET /api/minigames/monopoly/rooms/{id}/stream", func(w http.ResponseWriter, r *http.Request) {
 		streamRoom(w, r, st)
 	})
-	mux.HandleFunc("GET /api/minigames/gunny/rooms/{id}/stream", func(w http.ResponseWriter, r *http.Request) {
+	gatedSSE.HandleFunc("GET /api/minigames/gunny/rooms/{id}/stream", func(w http.ResponseWriter, r *http.Request) {
 		streamGunnyRoom(w, r, st)
 	})
-	mux.HandleFunc("GET /api/minigames/uno/rooms/{id}/stream", func(w http.ResponseWriter, r *http.Request) {
+	gatedSSE.HandleFunc("GET /api/minigames/uno/rooms/{id}/stream", func(w http.ResponseWriter, r *http.Request) {
 		streamUnoRoom(w, r, st)
 	})
-	mux.HandleFunc("GET /api/minigames/kittens/rooms/{id}/stream", func(w http.ResponseWriter, r *http.Request) {
+	gatedSSE.HandleFunc("GET /api/minigames/kittens/rooms/{id}/stream", func(w http.ResponseWriter, r *http.Request) {
 		streamKittensRoom(w, r, st)
 	})
-	mux.HandleFunc("GET /api/minigames/bomber/rooms/{id}/stream", func(w http.ResponseWriter, r *http.Request) {
+	gatedSSE.HandleFunc("GET /api/minigames/bomber/rooms/{id}/stream", func(w http.ResponseWriter, r *http.Request) {
 		streamBomberRoom(w, r, st)
 	})
 	registerLudoSSERoute(mux, st)
-	registerBauCuaSSERoute(mux, st)
-	registerSkyGardenSSERoute(mux, st)
+	registerBauCuaSSERoute(gatedSSE, st)
+	registerSkyGardenSSERoute(gatedSSE, st)
 	registerBoardSSERoutes(mux, st)
 }
 

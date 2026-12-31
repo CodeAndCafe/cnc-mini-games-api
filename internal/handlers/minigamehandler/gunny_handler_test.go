@@ -23,14 +23,8 @@ func TestGunnyOnlinePvPLobbyLoadoutJoinStartActionSSEAndLeave(t *testing.T) {
 	mux := newTestMux(st)
 
 	hostID, hostJWT := signUserJWT(t, st, "gunny_host")
-	guestRec := doJSON(t, mux, http.MethodPost, "/api/minigames/guest-session", map[string]any{
-		"displayName": "Xạ Thủ Khách",
-	}, nil)
-	if guestRec.Code != http.StatusCreated {
-		t.Fatalf("create guest failed: %d %s", guestRec.Code, guestRec.Body.String())
-	}
-	var guestSess guestSessionResponse
-	_ = json.Unmarshal(guestRec.Body.Bytes(), &guestSess)
+	p2ID, p2JWT := signUserJWT(t, st, "gunny_member_p2")
+	p2Hdrs := map[string]string{"Authorization": "Bearer " + p2JWT}
 
 	// 1. Host creates an online_pvp room (starts in waiting lobby).
 	recCreate := doJSON(t, mux, http.MethodPost, "/api/minigames/gunny/rooms", map[string]any{
@@ -52,15 +46,15 @@ func TestGunnyOnlinePvPLobbyLoadoutJoinStartActionSSEAndLeave(t *testing.T) {
 		t.Fatalf("unexpected waiting gunny room: %+v", created.Room)
 	}
 
-	// 2. Public GET /api/minigames/gunny/rooms lists the waiting room.
-	recList := doJSON(t, mux, http.MethodGet, "/api/minigames/gunny/rooms", nil, nil)
+	// 2. Member GET /api/minigames/gunny/rooms lists the waiting room.
+	recList := doJSON(t, mux, http.MethodGet, "/api/minigames/gunny/rooms", nil, p2Hdrs)
 	if recList.Code != http.StatusOK || !strings.Contains(recList.Body.String(), created.Room.RoomCode) {
 		t.Fatalf("list gunny rooms = %d %s", recList.Code, recList.Body.String())
 	}
 
-	// 3. Open SSE stream BEFORE guest joins to verify live connected + state_update events!
+	// 3. Open SSE stream BEFORE P2 joins to verify live connected + state_update events!
 	sseCtx, cancelSSE := context.WithCancel(context.Background())
-	sseReq := httptest.NewRequest(http.MethodGet, "/api/minigames/gunny/rooms/"+created.Room.RoomCode+"/stream?guestToken="+guestSess.GuestToken, nil).WithContext(sseCtx)
+	sseReq := httptest.NewRequest(http.MethodGet, "/api/minigames/gunny/rooms/"+created.Room.RoomCode+"/stream?token="+p2JWT, nil).WithContext(sseCtx)
 	sseRec := httptest.NewRecorder()
 	sseDone := make(chan struct{})
 	go func() {
@@ -69,11 +63,11 @@ func TestGunnyOnlinePvPLobbyLoadoutJoinStartActionSSEAndLeave(t *testing.T) {
 	}()
 	time.Sleep(40 * time.Millisecond)
 
-	// 4. Guest joins by 6-char room code!
+	// 4. P2 joins by 6-char room code!
 	recJoin := doJSON(t, mux, http.MethodPost, "/api/minigames/gunny/rooms/"+created.Room.RoomCode+"/join", map[string]any{
 		"weaponId": "samset",
 		"avatarId": "ranger",
-	}, map[string]string{guestTokenHeader: guestSess.GuestToken})
+	}, p2Hdrs)
 	if recJoin.Code != http.StatusOK {
 		t.Fatalf("join gunny room = %d %s", recJoin.Code, recJoin.Body.String())
 	}
@@ -83,11 +77,11 @@ func TestGunnyOnlinePvPLobbyLoadoutJoinStartActionSSEAndLeave(t *testing.T) {
 		t.Fatalf("unexpected joined players: %+v", joined.Room.Players)
 	}
 
-	// 5. Guest updates weapon & avatar via /loadout; host changes mapId to icepeak!
+	// 5. P2 updates weapon & avatar via /loadout; host changes mapId to icepeak!
 	recLoadoutGuest := doJSON(t, mux, http.MethodPost, "/api/minigames/gunny/rooms/"+created.Room.ID+"/loadout", map[string]any{
 		"weaponId": "boomerang",
 		"avatarId": "cyber",
-	}, map[string]string{guestTokenHeader: guestSess.GuestToken})
+	}, p2Hdrs)
 	if recLoadoutGuest.Code != http.StatusOK {
 		t.Fatalf("guest loadout = %d %s", recLoadoutGuest.Code, recLoadoutGuest.Body.String())
 	}
@@ -119,8 +113,8 @@ func TestGunnyOnlinePvPLobbyLoadoutJoinStartActionSSEAndLeave(t *testing.T) {
 	// 7. Active player executes move, use_item (+1), and fire -> verify lastShotReplay!
 	activeID := started.Room.GameState.ActiveActorID
 	hdrs := map[string]string{"Authorization": "Bearer " + hostJWT}
-	if activeID == guestSess.Profile.ID {
-		hdrs = map[string]string{guestTokenHeader: guestSess.GuestToken}
+	if activeID == p2ID.String() {
+		hdrs = p2Hdrs
 	}
 
 	recMove := doJSON(t, mux, http.MethodPost, "/api/minigames/gunny/rooms/"+created.Room.ID+"/action", map[string]any{
@@ -179,18 +173,16 @@ func TestGunnyOnlinePvPLobbyLoadoutJoinStartActionSSEAndLeave(t *testing.T) {
 			if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &ev); err != nil {
 				t.Fatalf("decode SSE state_update: %v", err)
 			}
-			if ev.Room.MyActorID == nil || *ev.Room.MyActorID != guestSess.Profile.ID {
-				t.Fatalf("guest SSE state_update expected own myActorId=%q, got %v", guestSess.Profile.ID, ev.Room.MyActorID)
+			if ev.Room.MyActorID == nil || *ev.Room.MyActorID != p2ID.String() {
+				t.Fatalf("p2 SSE state_update expected own myActorId=%q, got %v", p2ID.String(), ev.Room.MyActorID)
 			}
 		}
 	}
 
-	// 8. Guest leaves -> bot takeover keeps room alive for host; then host leaves -> room deleted!
-	recLeaveG := doJSON(t, mux, http.MethodPost, "/api/minigames/gunny/rooms/"+created.Room.ID+"/leave", map[string]any{}, map[string]string{
-		guestTokenHeader: guestSess.GuestToken,
-	})
+	// 8. P2 leaves -> bot takeover keeps room alive for host; then host leaves -> room deleted!
+	recLeaveG := doJSON(t, mux, http.MethodPost, "/api/minigames/gunny/rooms/"+created.Room.ID+"/leave", map[string]any{}, p2Hdrs)
 	if recLeaveG.Code != http.StatusOK {
-		t.Fatalf("guest leave = %d %s", recLeaveG.Code, recLeaveG.Body.String())
+		t.Fatalf("p2 leave = %d %s", recLeaveG.Code, recLeaveG.Body.String())
 	}
 	recLeaveH := doJSON(t, mux, http.MethodPost, "/api/minigames/gunny/rooms/"+created.Room.ID+"/leave", map[string]any{}, map[string]string{
 		"Authorization": "Bearer " + hostJWT,
@@ -198,7 +190,7 @@ func TestGunnyOnlinePvPLobbyLoadoutJoinStartActionSSEAndLeave(t *testing.T) {
 	if recLeaveH.Code != http.StatusOK {
 		t.Fatalf("host leave = %d %s", recLeaveH.Code, recLeaveH.Body.String())
 	}
-	recGone := doJSON(t, mux, http.MethodGet, "/api/minigames/gunny/rooms/"+created.Room.ID, nil, nil)
+	recGone := doJSON(t, mux, http.MethodGet, "/api/minigames/gunny/rooms/"+created.Room.ID, nil, p2Hdrs)
 	if recGone.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 after all humans left Gunny room, got %d", recGone.Code)
 	}
@@ -207,6 +199,9 @@ func TestGunnyOnlinePvPLobbyLoadoutJoinStartActionSSEAndLeave(t *testing.T) {
 func TestGunnySoloBossRaidLeaderboardHistoryAndGuestClaim(t *testing.T) {
 	st := newTestState(t)
 	mux := newTestMux(st)
+
+	soloID, soloJWT := signUserJWT(t, st, "gunny_solo_raider")
+	soloHdrs := map[string]string{"Authorization": "Bearer " + soloJWT}
 
 	guestRec := doJSON(t, mux, http.MethodPost, "/api/minigames/guest-session", map[string]any{
 		"displayName": "Gà Con Tí Hon",
@@ -224,7 +219,7 @@ func TestGunnySoloBossRaidLeaderboardHistoryAndGuestClaim(t *testing.T) {
 		"botDifficulty": "medium",
 		"weaponId":      "ronglua",
 		"avatarId":      "mage",
-	}, guestHdrs)
+	}, soloHdrs)
 	if recBoss.Code != http.StatusCreated {
 		t.Fatalf("create boss_raid room = %d %s", recBoss.Code, recBoss.Body.String())
 	}
@@ -235,20 +230,20 @@ func TestGunnySoloBossRaidLeaderboardHistoryAndGuestClaim(t *testing.T) {
 	}
 
 	// Let player take a turn and step boss AI once via /step-ai!
-	if bossEnv.Room.GameState.ActiveActorID == guestSess.Profile.ID {
+	if bossEnv.Room.GameState.ActiveActorID == soloID.String() {
 		recSkip := doJSON(t, mux, http.MethodPost, "/api/minigames/gunny/rooms/"+bossEnv.Room.ID+"/action", map[string]any{
 			"type": "skip",
-		}, guestHdrs)
+		}, soloHdrs)
 		if recSkip.Code != http.StatusOK {
 			t.Fatalf("skip turn failed: %d %s", recSkip.Code, recSkip.Body.String())
 		}
 	}
-	recStep := doJSON(t, mux, http.MethodPost, "/api/minigames/gunny/rooms/"+bossEnv.Room.ID+"/step-ai", map[string]any{}, guestHdrs)
+	recStep := doJSON(t, mux, http.MethodPost, "/api/minigames/gunny/rooms/"+bossEnv.Room.ID+"/step-ai", map[string]any{}, soloHdrs)
 	if recStep.Code != http.StatusOK {
 		t.Fatalf("step-ai failed: %d %s", recStep.Code, recStep.Body.String())
 	}
 
-	// 2. Record finished Gunny matches for Guest + Member and verify Leaderboard filters/sorts/history/claim!
+	// 2. Record historical finished Gunny match for Guest + claim into registered Member!
 	guestUUID := uuid.MustParse(guestSess.Profile.ID)
 	userID, userJWT := signUserJWT(t, st, "gunny_legend")
 	gmgr := gunnyManagerForState(st)
@@ -265,7 +260,7 @@ func TestGunnySoloBossRaidLeaderboardHistoryAndGuestClaim(t *testing.T) {
 		}},
 	})
 
-	// Rename guest -> syncs Gunny leaderboard name!
+	// Rename guest -> syncs historical Gunny leaderboard name (viewable by signed-in members)!
 	recRename := doJSON(t, mux, http.MethodPatch, "/api/minigames/guest-session", map[string]any{
 		"displayName": "Huyền Thoại Gà",
 	}, guestHdrs)
@@ -273,13 +268,13 @@ func TestGunnySoloBossRaidLeaderboardHistoryAndGuestClaim(t *testing.T) {
 		t.Fatalf("rename guest = %d %s", recRename.Code, recRename.Body.String())
 	}
 
-	recLB := doJSON(t, mux, http.MethodGet, "/api/minigames/gunny/leaderboard?filter=guest&sort=pit_kos&limit=20&offset=0", nil, guestHdrs)
+	recLB := doJSON(t, mux, http.MethodGet, "/api/minigames/gunny/leaderboard?filter=guest&sort=pit_kos&limit=20&offset=0", nil, soloHdrs)
 	if recLB.Code != http.StatusOK {
 		t.Fatalf("gunny leaderboard = %d %s", recLB.Code, recLB.Body.String())
 	}
 	var lb mgmodel.GunnyLeaderboardResponse
 	_ = json.Unmarshal(recLB.Body.Bytes(), &lb)
-	if lb.Total != 1 || len(lb.Entries) != 1 || lb.Entries[0].DisplayName != "Huyền Thoại Gà" || lb.Entries[0].PitKOs != 2 || lb.Entries[0].BossClears != 1 || lb.MyEntry == nil {
+	if lb.Total != 1 || len(lb.Entries) != 1 || lb.Entries[0].DisplayName != "Huyền Thoại Gà" || lb.Entries[0].PitKOs != 2 || lb.Entries[0].BossClears != 1 {
 		t.Fatalf("unexpected gunny guest leaderboard: %+v", lb)
 	}
 
@@ -324,10 +319,10 @@ func TestGunnyV2FourPlayerPvEThreePlayerFFABossRushAndRematch(t *testing.T) {
 
 	_, hostJWT := signUserJWT(t, st, "gunny_v2_host")
 	hostHdrs := map[string]string{"Authorization": "Bearer " + hostJWT}
-	g2 := createTestGuest(t, mux, "Raider P2")
-	g2Hdrs := map[string]string{guestTokenHeader: g2.GuestToken}
-	g3 := createTestGuest(t, mux, "Raider P3")
-	g3Hdrs := map[string]string{guestTokenHeader: g3.GuestToken}
+	_, g2JWT := signUserJWT(t, st, "gunny_v2_raider2")
+	g2Hdrs := map[string]string{"Authorization": "Bearer " + g2JWT}
+	_, g3JWT := signUserJWT(t, st, "gunny_v2_raider3")
+	g3Hdrs := map[string]string{"Authorization": "Bearer " + g3JWT}
 
 	// 1. 4-Player Nightmare Boss Raid Lobby -> join P2 -> start with fillBots=true -> 4 Team-1 actors vs 4P Nightmare Mathias!
 	autoFalse := false

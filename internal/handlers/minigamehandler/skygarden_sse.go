@@ -7,7 +7,7 @@ import (
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/state"
 )
 
-func registerSkyGardenSSERoute(mux *http.ServeMux, st *state.AppState) {
+func registerSkyGardenSSERoute(mux routeRegistrar, st *state.AppState) {
 	mux.HandleFunc("GET /api/minigames/skygarden/rooms/{id}/stream", func(w http.ResponseWriter, r *http.Request) {
 		streamSkyGardenRoom(w, r, st)
 	})

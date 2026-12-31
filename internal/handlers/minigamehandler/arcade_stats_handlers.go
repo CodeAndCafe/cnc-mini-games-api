@@ -318,6 +318,7 @@ func getArcadeLeaderboard(w http.ResponseWriter, r *http.Request, st *state.AppS
 		appErr.WriteResponse(w)
 		return
 	}
+	includeRestricted := isRegisteredMember(ident)
 	params := mgmodel.ArcadeLeaderboardQuery{
 		Filter: r.URL.Query().Get("filter"),
 		Sort:   r.URL.Query().Get("sort"),
@@ -326,6 +327,11 @@ func getArcadeLeaderboard(w http.ResponseWriter, r *http.Request, st *state.AppS
 		Limit:  parseIntQueryParam(r, "limit", mgmodel.DefaultArcadeLeaderboardSize),
 		Offset: parseIntQueryParam(r, "offset", 0),
 	}.Normalize()
+
+	if !includeRestricted && isAuthRequiredGame(params.Game) {
+		apperr.StatusMessage(http.StatusUnauthorized, memberOnlyGameErrorMsg).WriteResponse(w)
+		return
+	}
 
 	viewerType := ""
 	viewerID := ""
@@ -336,6 +342,9 @@ func getArcadeLeaderboard(w http.ResponseWriter, r *http.Request, st *state.AppS
 
 	if st == nil || st.DB == nil {
 		rows := collectMemArcadeGameRows(st)
+		if !includeRestricted {
+			rows = mgmodel.FilterPublicArcadeRows(rows)
+		}
 		resp := mgmodel.AggregateArcadeLeaderboard(rows, params, viewerType, viewerID)
 		apperr.SetCacheControl(w, apperr.CacheControlPrivateNoStore)
 		apperr.WriteExpressJSON(w, http.StatusOK, resp)
@@ -344,9 +353,13 @@ func getArcadeLeaderboard(w http.ResponseWriter, r *http.Request, st *state.AppS
 
 	ctx := r.Context()
 	cacheKey := ""
+	scopeTag := "public|"
+	if includeRestricted {
+		scopeTag = "member|"
+	}
 	if st.Redis != nil {
 		ver := redisclient.GetVersion(ctx, st.Redis, redisclient.KeyMinigameGlobalLeaderboardVersion)
-		cacheKey = redisclient.KeyMinigameGlobalLeaderboard(ver, params.CacheSignature())
+		cacheKey = redisclient.KeyMinigameGlobalLeaderboard(ver, scopeTag+params.CacheSignature())
 		if cached, ok := redisclient.GetJSON[mgmodel.ArcadeLeaderboardPage](ctx, st.Redis, cacheKey); ok {
 			var myEntry *mgmodel.ArcadeLeaderboardEntry
 			if viewerID != "" {
@@ -360,7 +373,7 @@ func getArcadeLeaderboard(w http.ResponseWriter, r *http.Request, st *state.AppS
 					}
 				}
 				if myEntry == nil {
-					if full, qErr := mgmodel.QueryArcadeLeaderboard(ctx, st.DB, params, viewerType, viewerID); qErr == nil {
+					if full, qErr := mgmodel.QueryArcadeLeaderboardScoped(ctx, st.DB, params, viewerType, viewerID, includeRestricted); qErr == nil {
 						myEntry = full.MyEntry
 					}
 				}
@@ -381,7 +394,7 @@ func getArcadeLeaderboard(w http.ResponseWriter, r *http.Request, st *state.AppS
 		}
 	}
 
-	resp, qErr := mgmodel.QueryArcadeLeaderboard(ctx, st.DB, params, viewerType, viewerID)
+	resp, qErr := mgmodel.QueryArcadeLeaderboardScoped(ctx, st.DB, params, viewerType, viewerID, includeRestricted)
 	if qErr != nil {
 		qErr.WriteResponse(w)
 		return
@@ -422,6 +435,7 @@ func getArcadeProfileRanks(w http.ResponseWriter, r *http.Request, st *state.App
 		}
 	}
 
+	includeRestricted := isRegisteredMember(ident)
 	viewerType := ""
 	viewerID := ""
 	if ident != nil {
@@ -431,13 +445,13 @@ func getArcadeProfileRanks(w http.ResponseWriter, r *http.Request, st *state.App
 
 	if st == nil || st.DB == nil {
 		rows := collectMemArcadeGameRows(st)
-		resp := mgmodel.BuildProfileRanks(rows, viewerType, viewerID)
+		resp := mgmodel.BuildProfileRanksScoped(rows, viewerType, viewerID, includeRestricted)
 		apperr.SetCacheControl(w, apperr.CacheControlPrivateNoStore)
 		apperr.WriteExpressJSON(w, http.StatusOK, resp)
 		return
 	}
 
-	resp, qErr := mgmodel.QueryProfileRanks(r.Context(), st.DB, viewerType, viewerID)
+	resp, qErr := mgmodel.QueryProfileRanksScoped(r.Context(), st.DB, viewerType, viewerID, includeRestricted)
 	if qErr != nil {
 		qErr.WriteResponse(w)
 		return

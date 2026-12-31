@@ -17,14 +17,9 @@ func TestBauCuaOnlineRoomLifecycleRematchAndLeaderboard(t *testing.T) {
 	p1ID, p1JWT := signUserJWT(t, st, "baucua_host")
 	p1Hdrs := map[string]string{"Authorization": "Bearer " + p1JWT}
 
-	// Create signed guest P2
-	gRec := doJSON(t, mux, http.MethodPost, "/api/minigames/guest-session", map[string]any{"displayName": "Khách Bầu Cua"}, nil)
-	if gRec.Code != http.StatusCreated {
-		t.Fatalf("create guest = %d %s", gRec.Code, gRec.Body.String())
-	}
-	var guestSess guestSessionResponse
-	_ = json.Unmarshal(gRec.Body.Bytes(), &guestSess)
-	p2Hdrs := map[string]string{"X-Guest-Token": guestSess.GuestToken}
+	// Signed-in member P2 (Bau Cua is member-only)
+	_, p2JWT := signUserJWT(t, st, "baucua_challenger")
+	p2Hdrs := map[string]string{"Authorization": "Bearer " + p2JWT}
 
 	// 1. Create room (festival_chaos, 4P, botFill=true)
 	cRec := doJSON(t, mux, http.MethodPost, "/api/minigames/baucua/rooms", map[string]any{
@@ -168,19 +163,12 @@ func TestBauCuaOnlineRoomLifecycleRematchAndLeaderboard(t *testing.T) {
 		t.Fatalf("unexpected 12-game profile ranks with baucua: %+v", prof)
 	}
 
-	// 9. Guest rename + claim propagates cleanly to Bau Cua
-	if r := doJSON(t, mux, http.MethodPatch, "/api/minigames/guest-session", map[string]any{"displayName": "Khách Nổ Hũ"}, p2Hdrs); r.Code != http.StatusOK {
-		t.Fatalf("rename guest = %d %s", r.Code, r.Body.String())
+	// 9. Member leaderboard search succeeds while anonymous/guest is blocked (401)
+	lbSearch := doJSON(t, mux, http.MethodGet, "/api/minigames/baucua/leaderboard?search=baucua_challenger", nil, p1Hdrs)
+	if lbSearch.Code != http.StatusOK || !strings.Contains(lbSearch.Body.String(), "baucua_challenger") {
+		t.Fatalf("member missing on baucua leaderboard: %d %s", lbSearch.Code, lbSearch.Body.String())
 	}
-	lbSearch := doJSON(t, mux, http.MethodGet, "/api/minigames/baucua/leaderboard?search=N%E1%BB%95+H%C5%A9", nil, nil)
-	if lbSearch.Code != http.StatusOK || !strings.Contains(lbSearch.Body.String(), "Khách Nổ Hũ") {
-		t.Fatalf("renamed guest missing on baucua leaderboard: %d %s", lbSearch.Code, lbSearch.Body.String())
-	}
-	_, claimJWT := signUserJWT(t, st, "baucua_claimed_user")
-	clRec := doJSON(t, mux, http.MethodPost, "/api/minigames/guest-session/claim", map[string]any{"guestToken": guestSess.GuestToken}, map[string]string{"Authorization": "Bearer " + claimJWT})
-	var clResp claimGuestResponse
-	_ = json.Unmarshal(clRec.Body.Bytes(), &clResp)
-	if clRec.Code != http.StatusOK || !clResp.Claimed || clResp.MergedGames != 1 {
-		t.Fatalf("expected 1 merged baucua game on claim, got %d %+v", clRec.Code, clResp)
+	if anonLB := doJSON(t, mux, http.MethodGet, "/api/minigames/baucua/leaderboard", nil, nil); anonLB.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for anonymous baucua leaderboard, got %d", anonLB.Code)
 	}
 }

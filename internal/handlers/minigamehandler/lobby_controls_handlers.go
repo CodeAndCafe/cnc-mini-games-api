@@ -120,7 +120,7 @@ func decodeOptionalJSON[T any](r *http.Request) (T, *apperr.AppError) {
 	return apperr.DecodeAppJSON[T](r)
 }
 
-func registerLobbyControlRoutes(mux *http.ServeMux, st *state.AppState) {
+func registerLobbyControlRoutes(mux routeRegistrar, st *state.AppState) {
 	mux.HandleFunc("GET /api/minigames/lobby", func(w http.ResponseWriter, r *http.Request) {
 		getArcadeLobbySummary(w, r, st)
 	})

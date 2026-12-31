@@ -61,16 +61,10 @@ func TestKittensOnline2PLifecycleZeroLeakSSEAndGuestClaim(t *testing.T) {
 	p1ID, p1JWT := signUserJWT(t, st, "kittens_host_p1")
 	p1Hdrs := map[string]string{"Authorization": "Bearer " + p1JWT}
 
-	guestRec := doJSON(t, mux, http.MethodPost, "/api/minigames/guest-session", map[string]any{
-		"displayName": "Khách Mèo Nổ P2",
-	}, nil)
-	if guestRec.Code != http.StatusCreated {
-		t.Fatalf("create guest P2 failed: %d %s", guestRec.Code, guestRec.Body.String())
-	}
-	var guestSess guestSessionResponse
-	_ = json.Unmarshal(guestRec.Body.Bytes(), &guestSess)
-	p2ID := guestSess.Profile.ID
-	p2Hdrs := map[string]string{guestTokenHeader: guestSess.GuestToken}
+	p2UUID, p2JWT := signUserJWT(t, st, "kittens_member_p2")
+	p2ID := p2UUID.String()
+	p2Hdrs := map[string]string{"Authorization": "Bearer " + p2JWT}
+	_, specJWT := signUserJWT(t, st, "kittens_spectator")
 
 	// 1. P1 creates an online Chaos 2P room.
 	recCreate := doJSON(t, mux, http.MethodPost, "/api/minigames/kittens/rooms", map[string]any{
@@ -90,8 +84,8 @@ func TestKittensOnline2PLifecycleZeroLeakSSEAndGuestClaim(t *testing.T) {
 		t.Fatalf("unexpected created kittens room: %+v", created.Room)
 	}
 
-	// 2. Public GET /api/minigames/kittens/rooms lists the open waiting room.
-	recList := doJSON(t, mux, http.MethodGet, "/api/minigames/kittens/rooms", nil, nil)
+	// 2. Member GET /api/minigames/kittens/rooms lists the open waiting room.
+	recList := doJSON(t, mux, http.MethodGet, "/api/minigames/kittens/rooms", nil, p2Hdrs)
 	if recList.Code != http.StatusOK || !strings.Contains(recList.Body.String(), created.Room.RoomCode) {
 		t.Fatalf("list kittens rooms = %d %s", recList.Code, recList.Body.String())
 	}
@@ -132,8 +126,8 @@ func TestKittensOnline2PLifecycleZeroLeakSSEAndGuestClaim(t *testing.T) {
 
 	streamBase := "/api/minigames/kittens/rooms/" + created.Room.ID + "/stream"
 	startStream(p1SSE, streamBase, "Bearer "+p1JWT)
-	startStream(p2SSE, streamBase+"?guestToken="+url.QueryEscape(guestSess.GuestToken), "")
-	startStream(specSSE, streamBase, "")
+	startStream(p2SSE, streamBase+"?token="+url.QueryEscape(p2JWT), "")
+	startStream(specSSE, streamBase, "Bearer "+specJWT)
 
 	waitFrames := func(rec *threadSafeRecorder, want int) {
 		t.Helper()
@@ -377,7 +371,7 @@ func TestKittensOnline2PLifecycleZeroLeakSSEAndGuestClaim(t *testing.T) {
 		}
 	}
 
-	// 10. Verify Leaderboard, History, Guest Rename, and Guest Claim!
+	// 10. Verify Leaderboard, Search, and History for members!
 	lbRec := doJSON(t, mux, http.MethodGet, "/api/minigames/kittens/leaderboard?mode=chaos&sort=elo", nil, p2Hdrs)
 	if lbRec.Code != http.StatusOK {
 		t.Fatalf("kittens leaderboard = %d %s", lbRec.Code, lbRec.Body.String())
@@ -389,45 +383,17 @@ func TestKittensOnline2PLifecycleZeroLeakSSEAndGuestClaim(t *testing.T) {
 		t.Fatalf("unexpected kittens leaderboard: %+v myEntry=%+v", lbResp, lbResp.MyEntry)
 	}
 
-	// Rename guest -> verify reflected on Kittens leaderboard.
-	if r := doJSON(t, mux, http.MethodPatch, "/api/minigames/guest-session", map[string]any{
-		"displayName": "Mèo Bất Tử VIP",
-	}, p2Hdrs); r.Code != http.StatusOK {
-		t.Fatalf("patch guest name = %d %s", r.Code, r.Body.String())
-	}
-	lbRenamed := doJSON(t, mux, http.MethodGet, "/api/minigames/kittens/leaderboard?search=B%E1%BA%A5t+T%E1%BB%AD", nil, nil)
-	if lbRenamed.Code != http.StatusOK || !strings.Contains(lbRenamed.Body.String(), "Mèo Bất Tử VIP") {
-		t.Fatalf("renamed guest missing from kittens leaderboard: %d %s", lbRenamed.Code, lbRenamed.Body.String())
+	lbSearch := doJSON(t, mux, http.MethodGet, "/api/minigames/kittens/leaderboard?search=kittens_member_p2", nil, p1Hdrs)
+	if lbSearch.Code != http.StatusOK || !strings.Contains(lbSearch.Body.String(), "kittens_member_p2") {
+		t.Fatalf("member missing from kittens leaderboard: %d %s", lbSearch.Code, lbSearch.Body.String())
 	}
 
-	// Match history for P2 guest.
+	// Match history for P2 member.
 	histRec := doJSON(t, mux, http.MethodGet, "/api/minigames/kittens/history?limit=10", nil, p2Hdrs)
 	var histResp kittensHistoryResponse
 	_ = json.Unmarshal(histRec.Body.Bytes(), &histResp)
 	if histRec.Code != http.StatusOK || len(histResp.Matches) != 1 || !histResp.Matches[0].Won || !histResp.Matches[0].Survived {
 		t.Fatalf("unexpected kittens history: %d %+v", histRec.Code, histResp)
-	}
-
-	// Guest claim -> transfers Kittens stats & history to registered user!
-	p2NewUserID, p2NewUserJWT := signUserJWT(t, st, "claimed_kittens_hero")
-	claimRec := doJSON(t, mux, http.MethodPost, "/api/minigames/guest-session/claim", map[string]any{
-		"guestToken": guestSess.GuestToken,
-	}, map[string]string{"Authorization": "Bearer " + p2NewUserJWT})
-	if claimRec.Code != http.StatusOK {
-		t.Fatalf("claim guest = %d %s", claimRec.Code, claimRec.Body.String())
-	}
-	var claimResp claimGuestResponse
-	_ = json.Unmarshal(claimRec.Body.Bytes(), &claimResp)
-	if !claimResp.Claimed || claimResp.MergedGames < 1 || claimResp.UserID != p2NewUserID.String() {
-		t.Fatalf("unexpected claim response: %+v", claimResp)
-	}
-	histClaimed := doJSON(t, mux, http.MethodGet, "/api/minigames/kittens/history?limit=10", nil, map[string]string{
-		"Authorization": "Bearer " + p2NewUserJWT,
-	})
-	var claimedHist kittensHistoryResponse
-	_ = json.Unmarshal(histClaimed.Body.Bytes(), &claimedHist)
-	if len(claimedHist.Matches) != 1 || !claimedHist.Matches[0].Won {
-		t.Fatalf("claimed user missing kittens history: %+v", claimedHist)
 	}
 }
 

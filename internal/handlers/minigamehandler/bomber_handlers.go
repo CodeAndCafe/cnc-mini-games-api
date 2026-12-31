@@ -17,7 +17,7 @@ import (
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/state"
 )
 
-func registerBomberJSONRoutes(mux *http.ServeMux, st *state.AppState) {
+func registerBomberJSONRoutes(mux routeRegistrar, st *state.AppState) {
 	mux.HandleFunc("GET /api/minigames/bomber/rooms", func(w http.ResponseWriter, r *http.Request) {
 		listBomberRooms(w, r, st)
 	})

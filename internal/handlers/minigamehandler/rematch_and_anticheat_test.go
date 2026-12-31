@@ -59,8 +59,8 @@ func startSSESubscriber(t *testing.T, mux http.Handler, path string, headers map
 func TestMonopolySoloAndPvPRematchAndFinishedLeave(t *testing.T) {
 	st := newTestState(t)
 	mux := newTestMux(st)
-	p1 := createTestGuest(t, mux, "TyPhuHost")
-	p2 := createTestGuest(t, mux, "TyPhuGuest")
+	p1 := createTestMember(t, st, "typhu_host")
+	p2 := createTestMember(t, st, "typhu_member")
 
 	// 1. Solo AI: Match 1 -> Finish -> verifiedResult -> /rematch -> Match 2 Turn 1
 	recCreate := doJSON(t, mux, http.MethodPost, "/api/minigames/monopoly/rooms", map[string]any{
@@ -68,7 +68,7 @@ func TestMonopolySoloAndPvPRematchAndFinishedLeave(t *testing.T) {
 		"maxPlayers":    2,
 		"botDifficulty": "medium",
 		"tokenId":       "dragon",
-	}, map[string]string{guestTokenHeader: p1.GuestToken})
+	}, p1.Hdrs)
 	if recCreate.Code != http.StatusCreated {
 		t.Fatalf("create monopoly solo = %d %s", recCreate.Code, recCreate.Body.String())
 	}
@@ -83,7 +83,7 @@ func TestMonopolySoloAndPvPRematchAndFinishedLeave(t *testing.T) {
 	rm.mu.Lock()
 	rm.Game.TurnNumber = 12
 	for i := range rm.Game.Players {
-		if rm.Game.Players[i].ID == p1.Profile.ID {
+		if rm.Game.Players[i].ID == p1.ID {
 			rm.Game.Players[i].Cash = 20000
 			rm.Game.Players[i].Bankrupt = false
 			rm.Game.Players[i].EliminationOrder = 0
@@ -94,14 +94,14 @@ func TestMonopolySoloAndPvPRematchAndFinishedLeave(t *testing.T) {
 		}
 	}
 	rm.Game.Phase = monopoly.PhaseGameOver
-	rm.Game.WinnerID = p1.Profile.ID
+	rm.Game.WinnerID = p1.ID
 	rm.Game.EndReason = "last_survivor"
 	rm.Game.FinalStandings = monopoly.ComputeFinalStandings(rm.Game)
 	persistCompletedMatchIfNeeded(context.Background(), st, mgr, rm)
 	rm.mu.Unlock()
 
 	// Verify GET returns verifiedResult.
-	recGet := doJSON(t, mux, http.MethodGet, "/api/minigames/monopoly/rooms/"+oldRoomID, nil, map[string]string{guestTokenHeader: p1.GuestToken})
+	recGet := doJSON(t, mux, http.MethodGet, "/api/minigames/monopoly/rooms/"+oldRoomID, nil, p1.Hdrs)
 	var finishedSnap roomEnvelopeResponse
 	_ = json.Unmarshal(recGet.Body.Bytes(), &finishedSnap)
 	if finishedSnap.Room.VerifiedResult == nil || !finishedSnap.Room.VerifiedResult.IntegrityPassed || finishedSnap.Room.VerifiedResult.Outcome != verifier.OutcomeWin {
@@ -109,7 +109,7 @@ func TestMonopolySoloAndPvPRematchAndFinishedLeave(t *testing.T) {
 	}
 
 	// Verify leave on finished room does NOT convert human to bot.
-	recLeave := doJSON(t, mux, http.MethodPost, "/api/minigames/monopoly/rooms/"+oldRoomID+"/leave", map[string]any{}, map[string]string{guestTokenHeader: p1.GuestToken})
+	recLeave := doJSON(t, mux, http.MethodPost, "/api/minigames/monopoly/rooms/"+oldRoomID+"/leave", map[string]any{}, p1.Hdrs)
 	if recLeave.Code != http.StatusOK {
 		t.Fatalf("leave finished monopoly = %d %s", recLeave.Code, recLeave.Body.String())
 	}
@@ -120,7 +120,7 @@ func TestMonopolySoloAndPvPRematchAndFinishedLeave(t *testing.T) {
 	}
 
 	// Rematch Solo AI -> immediate playing room, version=1, fresh gameId.
-	recRematch := doJSON(t, mux, http.MethodPost, "/api/minigames/monopoly/rooms/"+oldRoomID+"/rematch", map[string]any{}, map[string]string{guestTokenHeader: p1.GuestToken})
+	recRematch := doJSON(t, mux, http.MethodPost, "/api/minigames/monopoly/rooms/"+oldRoomID+"/rematch", map[string]any{}, p1.Hdrs)
 	if recRematch.Code != http.StatusOK {
 		t.Fatalf("monopoly solo rematch = %d %s", recRematch.Code, recRematch.Body.String())
 	}
@@ -135,17 +135,17 @@ func TestMonopolySoloAndPvPRematchAndFinishedLeave(t *testing.T) {
 
 	// Play Match 2 Turn 1 (step AI if bot goes first, then human rolls dice).
 	for i := 0; i < 20; i++ {
-		if rem.Room.GameState.Players[rem.Room.GameState.CurrentPlayerIndex].ID == p1.Profile.ID && rem.Room.GameState.Phase == string(monopoly.PhasePreRoll) {
+		if rem.Room.GameState.Players[rem.Room.GameState.CurrentPlayerIndex].ID == p1.ID && rem.Room.GameState.Phase == string(monopoly.PhasePreRoll) {
 			break
 		}
-		recStep := doJSON(t, mux, http.MethodPost, "/api/minigames/monopoly/rooms/"+rem.RematchRoomID+"/step-ai", map[string]any{}, map[string]string{guestTokenHeader: p1.GuestToken})
+		recStep := doJSON(t, mux, http.MethodPost, "/api/minigames/monopoly/rooms/"+rem.RematchRoomID+"/step-ai", map[string]any{}, p1.Hdrs)
 		var stepResp stepAIResponse
 		_ = json.Unmarshal(recStep.Body.Bytes(), &stepResp)
 		rem.Room = stepResp.Room
 	}
 	recRoll := doJSON(t, mux, http.MethodPost, "/api/minigames/monopoly/rooms/"+rem.RematchRoomID+"/action", map[string]any{
 		"type": "roll_dice",
-	}, map[string]string{guestTokenHeader: p1.GuestToken})
+	}, p1.Hdrs)
 	if recRoll.Code != http.StatusOK {
 		t.Fatalf("monopoly Match 2 Turn 1 roll_dice = %d %s", recRoll.Code, recRoll.Body.String())
 	}
@@ -154,13 +154,13 @@ func TestMonopolySoloAndPvPRematchAndFinishedLeave(t *testing.T) {
 	recPvP := doJSON(t, mux, http.MethodPost, "/api/minigames/monopoly/rooms", map[string]any{
 		"mode":       "online_pvp",
 		"maxPlayers": 2,
-	}, map[string]string{guestTokenHeader: p1.GuestToken})
+	}, p1.Hdrs)
 	var pvpCreated roomEnvelopeResponse
 	_ = json.Unmarshal(recPvP.Body.Bytes(), &pvpCreated)
 	pvpID := pvpCreated.Room.ID
 
-	doJSON(t, mux, http.MethodPost, "/api/minigames/monopoly/rooms/"+pvpID+"/join", map[string]any{}, map[string]string{guestTokenHeader: p2.GuestToken})
-	doJSON(t, mux, http.MethodPost, "/api/minigames/monopoly/rooms/"+pvpID+"/start", map[string]any{}, map[string]string{guestTokenHeader: p1.GuestToken})
+	doJSON(t, mux, http.MethodPost, "/api/minigames/monopoly/rooms/"+pvpID+"/join", map[string]any{}, p2.Hdrs)
+	doJSON(t, mux, http.MethodPost, "/api/minigames/monopoly/rooms/"+pvpID+"/start", map[string]any{}, p1.Hdrs)
 
 	pvpRm := mgr.getRoom(pvpID)
 	pvpRm.mu.Lock()
@@ -174,9 +174,9 @@ func TestMonopolySoloAndPvPRematchAndFinishedLeave(t *testing.T) {
 	persistCompletedMatchIfNeeded(context.Background(), st, mgr, pvpRm)
 	pvpRm.mu.Unlock()
 
-	sseRec, sseCancel, sseDone := startSSESubscriber(t, mux, "/api/minigames/monopoly/rooms/"+pvpID+"/stream?guestToken="+p2.GuestToken, nil)
+	sseRec, sseCancel, sseDone := startSSESubscriber(t, mux, "/api/minigames/monopoly/rooms/"+pvpID+"/stream?token="+p2.JWT, nil)
 
-	recRem1 := doJSON(t, mux, http.MethodPost, "/api/minigames/monopoly/rooms/"+pvpID+"/rematch", map[string]any{}, map[string]string{guestTokenHeader: p1.GuestToken})
+	recRem1 := doJSON(t, mux, http.MethodPost, "/api/minigames/monopoly/rooms/"+pvpID+"/rematch", map[string]any{}, p1.Hdrs)
 	if recRem1.Code != http.StatusOK {
 		t.Fatalf("pvp rematch p1 = %d %s", recRem1.Code, recRem1.Body.String())
 	}
@@ -187,7 +187,7 @@ func TestMonopolySoloAndPvPRematchAndFinishedLeave(t *testing.T) {
 	}
 
 	// Player 2 clicks rematch on old room -> converges to same successor room and auto-joins.
-	recRem2 := doJSON(t, mux, http.MethodPost, "/api/minigames/monopoly/rooms/"+pvpID+"/rematch", map[string]any{}, map[string]string{guestTokenHeader: p2.GuestToken})
+	recRem2 := doJSON(t, mux, http.MethodPost, "/api/minigames/monopoly/rooms/"+pvpID+"/rematch", map[string]any{}, p2.Hdrs)
 	if recRem2.Code != http.StatusOK {
 		t.Fatalf("pvp rematch p2 = %d %s", recRem2.Code, recRem2.Body.String())
 	}
@@ -209,15 +209,16 @@ func TestMonopolySoloAndPvPRematchAndFinishedLeave(t *testing.T) {
 func TestGunnyRematchStealthAntiCheatReplayAndDraw(t *testing.T) {
 	st := newTestState(t)
 	mux := newTestMux(st)
-	p1 := createTestGuest(t, mux, "SniperHost")
-	p2 := createTestGuest(t, mux, "SniperGuest")
+	p1 := createTestMember(t, st, "sniper_host")
+	p2 := createTestMember(t, st, "sniper_member")
+	spec := createTestMember(t, st, "sniper_spec")
 
 	// 1. Online PvP match for stealth projection, wire anti-cheat, turnSecondsUsed, POW/Triple, LastShotReplay.
 	recCreate := doJSON(t, mux, http.MethodPost, "/api/minigames/gunny/rooms", map[string]any{
 		"mode":       "online_pvp",
 		"mapId":      "bridge",
 		"maxPlayers": 2,
-	}, map[string]string{guestTokenHeader: p1.GuestToken})
+	}, p1.Hdrs)
 	if recCreate.Code != http.StatusCreated {
 		t.Fatalf("create gunny pvp = %d %s", recCreate.Code, recCreate.Body.String())
 	}
@@ -225,25 +226,25 @@ func TestGunnyRematchStealthAntiCheatReplayAndDraw(t *testing.T) {
 	_ = json.Unmarshal(recCreate.Body.Bytes(), &created)
 	roomID := created.Room.ID
 
-	doJSON(t, mux, http.MethodPost, "/api/minigames/gunny/rooms/"+roomID+"/join", map[string]any{"team": 2}, map[string]string{guestTokenHeader: p2.GuestToken})
-	doJSON(t, mux, http.MethodPost, "/api/minigames/gunny/rooms/"+roomID+"/start", map[string]any{}, map[string]string{guestTokenHeader: p1.GuestToken})
+	doJSON(t, mux, http.MethodPost, "/api/minigames/gunny/rooms/"+roomID+"/join", map[string]any{"team": 2}, p2.Hdrs)
+	doJSON(t, mux, http.MethodPost, "/api/minigames/gunny/rooms/"+roomID+"/start", map[string]any{}, p1.Hdrs)
 
 	mgr := gunnyManagerForState(st)
 	rm := mgr.getRoom(roomID)
 	rm.mu.Lock()
 	// Ensure p1 is active, has full rage + items, and TurnStartedAt is 4 seconds ago.
-	rm.Game.ActiveActorID = p1.Profile.ID
+	rm.Game.ActiveActorID = p1.ID
 	rm.Game.Actors[0].Dander = 200
 	rm.Game.Actors[0].Energy = 240
 	rm.Game.Actors[0].ItemCharges[gunny.ItemHide] = 1
 	rm.Game.Actors[0].ItemCharges[gunny.ItemTriple] = 1
-	rm.Game.LastShotReplay = &gunny.ShotReplay{Seq: 1, ShooterID: p1.Profile.ID}
+	rm.Game.LastShotReplay = &gunny.ShotReplay{Seq: 1, ShooterID: p1.ID}
 	origTurnStart := time.Now().UTC().Add(-4 * time.Second)
 	rm.TurnStartedAt = origTurnStart
 	rm.mu.Unlock()
 
 	// Wire JSON must NOT leak rngState or nextWindTenths.
-	recRaw := doJSON(t, mux, http.MethodGet, "/api/minigames/gunny/rooms/"+roomID, nil, map[string]string{guestTokenHeader: p1.GuestToken})
+	recRaw := doJSON(t, mux, http.MethodGet, "/api/minigames/gunny/rooms/"+roomID, nil, p1.Hdrs)
 	if strings.Contains(recRaw.Body.String(), "rngState") || strings.Contains(recRaw.Body.String(), "nextWindTenths") {
 		t.Fatalf("gunny wire DTO leaked RNG/wind state: %s", recRaw.Body.String())
 	}
@@ -252,7 +253,7 @@ func TestGunnyRematchStealthAntiCheatReplayAndDraw(t *testing.T) {
 	recHide := doJSON(t, mux, http.MethodPost, "/api/minigames/gunny/rooms/"+roomID+"/action", map[string]any{
 		"type":   "use_item",
 		"itemId": "hide",
-	}, map[string]string{guestTokenHeader: p1.GuestToken})
+	}, p1.Hdrs)
 	if recHide.Code != http.StatusOK {
 		t.Fatalf("use_item hide = %d %s", recHide.Code, recHide.Body.String())
 	}
@@ -270,8 +271,8 @@ func TestGunnyRematchStealthAntiCheatReplayAndDraw(t *testing.T) {
 		t.Fatalf("owner must see own real coords & hideTurns, got %+v", afterHide.Room.GameState.Actors[0])
 	}
 	for label, hdrs := range map[string]map[string]string{
-		"opponent":  {guestTokenHeader: p2.GuestToken},
-		"spectator": nil,
+		"opponent":  p2.Hdrs,
+		"spectator": spec.Hdrs,
 	} {
 		recView := doJSON(t, mux, http.MethodGet, "/api/minigames/gunny/rooms/"+roomID, nil, hdrs)
 		var view gunnyRoomEnvelopeResponse
@@ -286,13 +287,13 @@ func TestGunnyRematchStealthAntiCheatReplayAndDraw(t *testing.T) {
 	recTriple := doJSON(t, mux, http.MethodPost, "/api/minigames/gunny/rooms/"+roomID+"/action", map[string]any{
 		"type":   "use_item",
 		"itemId": "triple",
-	}, map[string]string{guestTokenHeader: p1.GuestToken})
+	}, p1.Hdrs)
 	if recTriple.Code != http.StatusOK {
 		t.Fatalf("use_item triple = %d %s", recTriple.Code, recTriple.Body.String())
 	}
 	recPow := doJSON(t, mux, http.MethodPost, "/api/minigames/gunny/rooms/"+roomID+"/action", map[string]any{
 		"type": "toggle_pow",
-	}, map[string]string{guestTokenHeader: p1.GuestToken})
+	}, p1.Hdrs)
 	if recPow.Code != http.StatusBadRequest {
 		t.Fatalf("toggle_pow after triple must be rejected 400, got %d %s", recPow.Code, recPow.Body.String())
 	}
@@ -311,7 +312,7 @@ func TestGunnyRematchStealthAntiCheatReplayAndDraw(t *testing.T) {
 		"angle":           45,
 		"power":           35,
 		"turnSecondsUsed": 0,
-	}, map[string]string{guestTokenHeader: p1.GuestToken})
+	}, p1.Hdrs)
 	if recFire.Code != http.StatusOK {
 		t.Fatalf("gunny fire = %d %s", recFire.Code, recFire.Body.String())
 	}
@@ -337,7 +338,7 @@ func TestGunnyRematchStealthAntiCheatReplayAndDraw(t *testing.T) {
 	persistCompletedGunnyMatchIfNeeded(context.Background(), st, mgr, rm)
 	rm.mu.Unlock()
 
-	recFin := doJSON(t, mux, http.MethodGet, "/api/minigames/gunny/rooms/"+roomID, nil, map[string]string{guestTokenHeader: p1.GuestToken})
+	recFin := doJSON(t, mux, http.MethodGet, "/api/minigames/gunny/rooms/"+roomID, nil, p1.Hdrs)
 	var finSnap gunnyRoomEnvelopeResponse
 	_ = json.Unmarshal(recFin.Body.Bytes(), &finSnap)
 	if finSnap.Room.GameState.WinnerTeam != nil {
@@ -348,7 +349,7 @@ func TestGunnyRematchStealthAntiCheatReplayAndDraw(t *testing.T) {
 	}
 
 	// Leave on finished Gunny room does NOT mutate human to bot.
-	recLeave := doJSON(t, mux, http.MethodPost, "/api/minigames/gunny/rooms/"+roomID+"/leave", map[string]any{}, map[string]string{guestTokenHeader: p2.GuestToken})
+	recLeave := doJSON(t, mux, http.MethodPost, "/api/minigames/gunny/rooms/"+roomID+"/leave", map[string]any{}, p2.Hdrs)
 	var leftResp gunnyLeaveRoomResponse
 	_ = json.Unmarshal(recLeave.Body.Bytes(), &leftResp)
 	if leftResp.Room == nil || leftResp.Room.Players[1].IsBot {
@@ -356,9 +357,9 @@ func TestGunnyRematchStealthAntiCheatReplayAndDraw(t *testing.T) {
 	}
 
 	// PvP Rematch convergence + SSE event: rematch.
-	sseRec, sseCancel, sseDone := startSSESubscriber(t, mux, "/api/minigames/gunny/rooms/"+roomID+"/stream?guestToken="+p2.GuestToken, nil)
-	recRem1 := doJSON(t, mux, http.MethodPost, "/api/minigames/gunny/rooms/"+roomID+"/rematch", map[string]any{}, map[string]string{guestTokenHeader: p1.GuestToken})
-	recRem2 := doJSON(t, mux, http.MethodPost, "/api/minigames/gunny/rooms/"+roomID+"/rematch", map[string]any{}, map[string]string{guestTokenHeader: p2.GuestToken})
+	sseRec, sseCancel, sseDone := startSSESubscriber(t, mux, "/api/minigames/gunny/rooms/"+roomID+"/stream?token="+p2.JWT, nil)
+	recRem1 := doJSON(t, mux, http.MethodPost, "/api/minigames/gunny/rooms/"+roomID+"/rematch", map[string]any{}, p1.Hdrs)
+	recRem2 := doJSON(t, mux, http.MethodPost, "/api/minigames/gunny/rooms/"+roomID+"/rematch", map[string]any{}, p2.Hdrs)
 	var rem1, rem2 gunnyRematchResponse
 	_ = json.Unmarshal(recRem1.Body.Bytes(), &rem1)
 	_ = json.Unmarshal(recRem2.Body.Bytes(), &rem2)
@@ -377,7 +378,7 @@ func TestGunnyRematchStealthAntiCheatReplayAndDraw(t *testing.T) {
 		"mode":   "solo_pvp",
 		"mapId":  "bridge",
 		"weapon": "luudan",
-	}, map[string]string{guestTokenHeader: p1.GuestToken})
+	}, p1.Hdrs)
 	var soloCreated gunnyRoomEnvelopeResponse
 	_ = json.Unmarshal(recSolo.Body.Bytes(), &soloCreated)
 	soloRm := mgr.getRoom(soloCreated.Room.ID)
@@ -393,7 +394,7 @@ func TestGunnyRematchStealthAntiCheatReplayAndDraw(t *testing.T) {
 	persistCompletedGunnyMatchIfNeeded(context.Background(), st, mgr, soloRm)
 	soloRm.mu.Unlock()
 
-	recSoloRem := doJSON(t, mux, http.MethodPost, "/api/minigames/gunny/rooms/"+soloCreated.Room.ID+"/rematch", map[string]any{}, map[string]string{guestTokenHeader: p1.GuestToken})
+	recSoloRem := doJSON(t, mux, http.MethodPost, "/api/minigames/gunny/rooms/"+soloCreated.Room.ID+"/rematch", map[string]any{}, p1.Hdrs)
 	if recSoloRem.Code != http.StatusOK {
 		t.Fatalf("gunny solo rematch = %d %s", recSoloRem.Code, recSoloRem.Body.String())
 	}
@@ -404,17 +405,17 @@ func TestGunnyRematchStealthAntiCheatReplayAndDraw(t *testing.T) {
 	}
 	// Make sure Match 2 Turn 1 works (step AI if bot starts first, then human skips/moves).
 	for i := 0; i < 4; i++ {
-		if soloRem.Room.GameState.ActiveActorID == p1.Profile.ID {
+		if soloRem.Room.GameState.ActiveActorID == p1.ID {
 			break
 		}
-		recStep := doJSON(t, mux, http.MethodPost, "/api/minigames/gunny/rooms/"+soloRem.RematchRoomID+"/step-ai", map[string]any{}, map[string]string{guestTokenHeader: p1.GuestToken})
+		recStep := doJSON(t, mux, http.MethodPost, "/api/minigames/gunny/rooms/"+soloRem.RematchRoomID+"/step-ai", map[string]any{}, p1.Hdrs)
 		var stepResp gunnyStepAIResponse
 		_ = json.Unmarshal(recStep.Body.Bytes(), &stepResp)
 		soloRem.Room = stepResp.Room
 	}
 	recM2Turn1 := doJSON(t, mux, http.MethodPost, "/api/minigames/gunny/rooms/"+soloRem.RematchRoomID+"/action", map[string]any{
 		"type": "skip",
-	}, map[string]string{guestTokenHeader: p1.GuestToken})
+	}, p1.Hdrs)
 	if recM2Turn1.Code != http.StatusOK {
 		t.Fatalf("gunny Match 2 Turn 1 failed: %d %s", recM2Turn1.Code, recM2Turn1.Body.String())
 	}
@@ -423,8 +424,8 @@ func TestGunnyRematchStealthAntiCheatReplayAndDraw(t *testing.T) {
 func TestUnoRematchNextRoundGuardSSEEmoteAndFinishedLeave(t *testing.T) {
 	st := newTestState(t)
 	mux := newTestMux(st)
-	p1 := createTestGuest(t, mux, "UnoHost")
-	p2 := createTestGuest(t, mux, "UnoGuest")
+	p1 := createTestMember(t, st, "uno_host")
+	p2 := createTestMember(t, st, "uno_member")
 
 	// 1. Online PvP: SSE emote kind, next_round non-host guard, finished leave, PvP rematch.
 	recCreate := doJSON(t, mux, http.MethodPost, "/api/minigames/uno/rooms", map[string]any{
@@ -432,21 +433,21 @@ func TestUnoRematchNextRoundGuardSSEEmoteAndFinishedLeave(t *testing.T) {
 		"maxPlayers": 2,
 		"aiCount":    0,
 		"autoStart":  false,
-	}, map[string]string{guestTokenHeader: p1.GuestToken})
+	}, p1.Hdrs)
 	var created unoRoomEnvelopeResponse
 	_ = json.Unmarshal(recCreate.Body.Bytes(), &created)
 	pvpID := created.Room.ID
 
-	doJSON(t, mux, http.MethodPost, "/api/minigames/uno/rooms/"+pvpID+"/join", map[string]any{}, map[string]string{guestTokenHeader: p2.GuestToken})
-	doJSON(t, mux, http.MethodPost, "/api/minigames/uno/rooms/"+pvpID+"/start", map[string]any{}, map[string]string{guestTokenHeader: p1.GuestToken})
+	doJSON(t, mux, http.MethodPost, "/api/minigames/uno/rooms/"+pvpID+"/join", map[string]any{}, p2.Hdrs)
+	doJSON(t, mux, http.MethodPost, "/api/minigames/uno/rooms/"+pvpID+"/start", map[string]any{}, p1.Hdrs)
 
-	sseRec, sseCancel, sseDone := startSSESubscriber(t, mux, "/api/minigames/uno/rooms/"+pvpID+"/stream?guestToken="+p2.GuestToken, nil)
+	sseRec, sseCancel, sseDone := startSSESubscriber(t, mux, "/api/minigames/uno/rooms/"+pvpID+"/stream?token="+p2.JWT, nil)
 
 	// Send emote: SSE must emit event: emote (NOT state_update).
 	recEmote := doJSON(t, mux, http.MethodPost, "/api/minigames/uno/rooms/"+pvpID+"/action", map[string]any{
 		"action":  "send_emote",
 		"emoteId": "gg",
-	}, map[string]string{guestTokenHeader: p1.GuestToken})
+	}, p1.Hdrs)
 	if recEmote.Code != http.StatusOK {
 		t.Fatalf("uno emote = %d %s", recEmote.Code, recEmote.Body.String())
 	}
@@ -457,12 +458,12 @@ func TestUnoRematchNextRoundGuardSSEEmoteAndFinishedLeave(t *testing.T) {
 	rm := mgr.getRoom(pvpID)
 	rm.mu.Lock()
 	rm.Game.Phase = uno.PhaseRoundOver
-	rm.Game.RoundWinnerID = p1.Profile.ID
+	rm.Game.RoundWinnerID = p1.ID
 	rm.mu.Unlock()
 
 	recNonHost := doJSON(t, mux, http.MethodPost, "/api/minigames/uno/rooms/"+pvpID+"/action", map[string]any{
 		"action": "next_round",
-	}, map[string]string{guestTokenHeader: p2.GuestToken})
+	}, p2.Hdrs)
 	if recNonHost.Code != http.StatusForbidden {
 		t.Fatalf("non-host next_round must be 403, got %d %s", recNonHost.Code, recNonHost.Body.String())
 	}
@@ -474,8 +475,8 @@ func TestUnoRematchNextRoundGuardSSEEmoteAndFinishedLeave(t *testing.T) {
 	pts := uno.HandPoints(rm.Game.Players[1].Hand)
 	rm.Game.Players[0].RoundPoints = pts
 	rm.Game.Players[0].Score = pts
-	rm.Game.RoundWinnerID = p1.Profile.ID
-	rm.Game.MatchWinnerID = p1.Profile.ID
+	rm.Game.RoundWinnerID = p1.ID
+	rm.Game.MatchWinnerID = p1.ID
 	rm.Game.RoundEndReason = "empty_hand"
 	rm.Game.Phase = uno.PhaseMatchOver
 	rm.Game.FinalStandings = uno.ComputeFinalStandings(rm.Game)
@@ -483,7 +484,7 @@ func TestUnoRematchNextRoundGuardSSEEmoteAndFinishedLeave(t *testing.T) {
 	rm.mu.Unlock()
 
 	// Leave on finished UNO room keeps player human.
-	recLeave := doJSON(t, mux, http.MethodPost, "/api/minigames/uno/rooms/"+pvpID+"/leave", map[string]any{}, map[string]string{guestTokenHeader: p2.GuestToken})
+	recLeave := doJSON(t, mux, http.MethodPost, "/api/minigames/uno/rooms/"+pvpID+"/leave", map[string]any{}, p2.Hdrs)
 	var leftResp unoLeaveRoomResponse
 	_ = json.Unmarshal(recLeave.Body.Bytes(), &leftResp)
 	if leftResp.Room == nil || leftResp.Room.Players[1].IsAI {
@@ -491,8 +492,8 @@ func TestUnoRematchNextRoundGuardSSEEmoteAndFinishedLeave(t *testing.T) {
 	}
 
 	// Rematch convergence + SSE event: rematch.
-	recRem1 := doJSON(t, mux, http.MethodPost, "/api/minigames/uno/rooms/"+pvpID+"/rematch", map[string]any{}, map[string]string{guestTokenHeader: p1.GuestToken})
-	recRem2 := doJSON(t, mux, http.MethodPost, "/api/minigames/uno/rooms/"+pvpID+"/rematch", map[string]any{}, map[string]string{guestTokenHeader: p2.GuestToken})
+	recRem1 := doJSON(t, mux, http.MethodPost, "/api/minigames/uno/rooms/"+pvpID+"/rematch", map[string]any{}, p1.Hdrs)
+	recRem2 := doJSON(t, mux, http.MethodPost, "/api/minigames/uno/rooms/"+pvpID+"/rematch", map[string]any{}, p2.Hdrs)
 	var rem1, rem2 unoRematchResponse
 	_ = json.Unmarshal(recRem1.Body.Bytes(), &rem1)
 	_ = json.Unmarshal(recRem2.Body.Bytes(), &rem2)
@@ -514,7 +515,7 @@ func TestUnoRematchNextRoundGuardSSEEmoteAndFinishedLeave(t *testing.T) {
 		"maxPlayers": 2,
 		"aiCount":    1,
 		"autoStart":  true,
-	}, map[string]string{guestTokenHeader: p1.GuestToken})
+	}, p1.Hdrs)
 	var soloCreated unoRoomEnvelopeResponse
 	_ = json.Unmarshal(recSolo.Body.Bytes(), &soloCreated)
 	soloRm := mgr.getRoom(soloCreated.Room.ID)
@@ -524,15 +525,15 @@ func TestUnoRematchNextRoundGuardSSEEmoteAndFinishedLeave(t *testing.T) {
 	sPts := uno.HandPoints(soloRm.Game.Players[1].Hand)
 	soloRm.Game.Players[0].RoundPoints = sPts
 	soloRm.Game.Players[0].Score = sPts
-	soloRm.Game.RoundWinnerID = p1.Profile.ID
-	soloRm.Game.MatchWinnerID = p1.Profile.ID
+	soloRm.Game.RoundWinnerID = p1.ID
+	soloRm.Game.MatchWinnerID = p1.ID
 	soloRm.Game.RoundEndReason = "empty_hand"
 	soloRm.Game.Phase = uno.PhaseMatchOver
 	soloRm.Game.FinalStandings = uno.ComputeFinalStandings(soloRm.Game)
 	persistCompletedUnoMatchIfNeeded(context.Background(), st, mgr, soloRm)
 	soloRm.mu.Unlock()
 
-	recSoloRem := doJSON(t, mux, http.MethodPost, "/api/minigames/uno/rooms/"+soloCreated.Room.ID+"/rematch", map[string]any{}, map[string]string{guestTokenHeader: p1.GuestToken})
+	recSoloRem := doJSON(t, mux, http.MethodPost, "/api/minigames/uno/rooms/"+soloCreated.Room.ID+"/rematch", map[string]any{}, p1.Hdrs)
 	var soloRem unoRematchResponse
 	_ = json.Unmarshal(recSoloRem.Body.Bytes(), &soloRem)
 	if soloRem.Room.Status != "playing" || soloRem.Room.Version != 1 || soloRem.Room.GameState == nil {
@@ -540,10 +541,10 @@ func TestUnoRematchNextRoundGuardSSEEmoteAndFinishedLeave(t *testing.T) {
 	}
 	// Step AI if bot has first turn, then human executes a valid Match 2 Turn 1 action for the active phase.
 	for i := 0; i < 6; i++ {
-		if soloRem.Room.GameState.CurrentPlayerID == p1.Profile.ID {
+		if soloRem.Room.GameState.CurrentPlayerID == p1.ID {
 			break
 		}
-		recStep := doJSON(t, mux, http.MethodPost, "/api/minigames/uno/rooms/"+soloRem.RematchRoomID+"/step-ai", map[string]any{}, map[string]string{guestTokenHeader: p1.GuestToken})
+		recStep := doJSON(t, mux, http.MethodPost, "/api/minigames/uno/rooms/"+soloRem.RematchRoomID+"/step-ai", map[string]any{}, p1.Hdrs)
 		var stepResp unoStepAIResponse
 		_ = json.Unmarshal(recStep.Body.Bytes(), &stepResp)
 		soloRem.Room = stepResp.Room
@@ -555,7 +556,7 @@ func TestUnoRematchNextRoundGuardSSEEmoteAndFinishedLeave(t *testing.T) {
 	case uno.PhaseAwaitingChallenge:
 		m2Body = map[string]any{"action": "accept_draw4"}
 	}
-	recM2Draw := doJSON(t, mux, http.MethodPost, "/api/minigames/uno/rooms/"+soloRem.RematchRoomID+"/action", m2Body, map[string]string{guestTokenHeader: p1.GuestToken})
+	recM2Draw := doJSON(t, mux, http.MethodPost, "/api/minigames/uno/rooms/"+soloRem.RematchRoomID+"/action", m2Body, p1.Hdrs)
 	if recM2Draw.Code != http.StatusOK {
 		t.Fatalf("uno Match 2 Turn 1 action (%+v, phase=%s) failed: %d %s", m2Body, soloRem.Room.GameState.Phase, recM2Draw.Code, recM2Draw.Body.String())
 	}
@@ -564,8 +565,8 @@ func TestUnoRematchNextRoundGuardSSEEmoteAndFinishedLeave(t *testing.T) {
 func TestKittensRematchBlindCurseAntiCheatSSEEmoteAndFinishedLeave(t *testing.T) {
 	st := newTestState(t)
 	mux := newTestMux(st)
-	p1 := createTestGuest(t, mux, "CatHost")
-	p2 := createTestGuest(t, mux, "CatGuest")
+	p1 := createTestMember(t, st, "cat_host")
+	p2 := createTestMember(t, st, "cat_member")
 
 	// 1. Solo AI Kittens: Blind Curse anti-cheat + Match 1 finish -> /rematch -> Match 2 Turn 1!
 	recSolo := doJSON(t, mux, http.MethodPost, "/api/minigames/kittens/rooms", map[string]any{
@@ -573,7 +574,7 @@ func TestKittensRematchBlindCurseAntiCheatSSEEmoteAndFinishedLeave(t *testing.T)
 		"maxPlayers": 2,
 		"aiCount":    1,
 		"autoStart":  true,
-	}, map[string]string{guestTokenHeader: p1.GuestToken})
+	}, p1.Hdrs)
 	if recSolo.Code != http.StatusCreated {
 		t.Fatalf("create kittens solo = %d %s", recSolo.Code, recSolo.Body.String())
 	}
@@ -615,7 +616,7 @@ func TestKittensRematchBlindCurseAntiCheatSSEEmoteAndFinishedLeave(t *testing.T)
 		recBypass := doJSON(t, mux, http.MethodPost, "/api/minigames/kittens/rooms/"+soloID+"/action", map[string]any{
 			"action": "play_card",
 			"cardId": realCardID,
-		}, map[string]string{guestTokenHeader: p1.GuestToken})
+		}, p1.Hdrs)
 		if recBypass.Code != http.StatusBadRequest {
 			t.Fatalf("Blind Curse must reject real card ID %q with 400, got %d %s", realCardID, recBypass.Code, recBypass.Body.String())
 		}
@@ -623,7 +624,7 @@ func TestKittensRematchBlindCurseAntiCheatSSEEmoteAndFinishedLeave(t *testing.T)
 		recBlind := doJSON(t, mux, http.MethodPost, "/api/minigames/kittens/rooms/"+soloID+"/action", map[string]any{
 			"action": "play_card",
 			"cardId": "blind_0",
-		}, map[string]string{guestTokenHeader: p1.GuestToken})
+		}, p1.Hdrs)
 		if recBlind.Code != http.StatusOK {
 			t.Fatalf("Blind Curse must accept blind_0, got %d %s", recBlind.Code, recBlind.Body.String())
 		}
@@ -637,14 +638,14 @@ func TestKittensRematchBlindCurseAntiCheatSSEEmoteAndFinishedLeave(t *testing.T)
 	rm.Game.Players[1].Eliminated = true
 	rm.Game.Players[1].EliminatedOrder = 1
 	rm.Game.Players[1].EliminatedBy = "exploding_kitten"
-	rm.Game.WinnerID = p1.Profile.ID
+	rm.Game.WinnerID = p1.ID
 	rm.Game.Phase = kittens.PhaseMatchOver
 	rm.Game.FinalStandings = kittens.ComputeFinalStandings(rm.Game)
 	persistCompletedKittensMatchIfNeeded(context.Background(), st, mgr, rm)
 	rm.mu.Unlock()
 
 	// Verify GET returns valid verifiedResult.
-	recFin := doJSON(t, mux, http.MethodGet, "/api/minigames/kittens/rooms/"+soloID, nil, map[string]string{guestTokenHeader: p1.GuestToken})
+	recFin := doJSON(t, mux, http.MethodGet, "/api/minigames/kittens/rooms/"+soloID, nil, p1.Hdrs)
 	var finSnap kittensRoomEnvelopeResponse
 	_ = json.Unmarshal(recFin.Body.Bytes(), &finSnap)
 	if finSnap.Room.VerifiedResult == nil || !finSnap.Room.VerifiedResult.IntegrityPassed {
@@ -652,7 +653,7 @@ func TestKittensRematchBlindCurseAntiCheatSSEEmoteAndFinishedLeave(t *testing.T)
 	}
 
 	// Leave on finished room does not convert human to AI.
-	recLeave := doJSON(t, mux, http.MethodPost, "/api/minigames/kittens/rooms/"+soloID+"/leave", map[string]any{}, map[string]string{guestTokenHeader: p1.GuestToken})
+	recLeave := doJSON(t, mux, http.MethodPost, "/api/minigames/kittens/rooms/"+soloID+"/leave", map[string]any{}, p1.Hdrs)
 	var leftResp kittensLeaveRoomResponse
 	_ = json.Unmarshal(recLeave.Body.Bytes(), &leftResp)
 	if leftResp.Room == nil || leftResp.Room.Players[0].IsAI {
@@ -660,7 +661,7 @@ func TestKittensRematchBlindCurseAntiCheatSSEEmoteAndFinishedLeave(t *testing.T)
 	}
 
 	// Solo Rematch -> playing version=1 + Match 2 Turn 1 draw!
-	recSoloRem := doJSON(t, mux, http.MethodPost, "/api/minigames/kittens/rooms/"+soloID+"/rematch", map[string]any{}, map[string]string{guestTokenHeader: p1.GuestToken})
+	recSoloRem := doJSON(t, mux, http.MethodPost, "/api/minigames/kittens/rooms/"+soloID+"/rematch", map[string]any{}, p1.Hdrs)
 	if recSoloRem.Code != http.StatusOK {
 		t.Fatalf("kittens solo rematch = %d %s", recSoloRem.Code, recSoloRem.Body.String())
 	}
@@ -683,7 +684,7 @@ func TestKittensRematchBlindCurseAntiCheatSSEEmoteAndFinishedLeave(t *testing.T)
 	remRm.mu.Unlock()
 	recDraw := doJSON(t, mux, http.MethodPost, "/api/minigames/kittens/rooms/"+soloRem.RematchRoomID+"/action", map[string]any{
 		"action": "draw_card",
-	}, map[string]string{guestTokenHeader: p1.GuestToken})
+	}, p1.Hdrs)
 	if recDraw.Code != http.StatusOK {
 		t.Fatalf("kittens Match 2 Turn 1 draw = %d %s", recDraw.Code, recDraw.Body.String())
 	}
@@ -694,20 +695,20 @@ func TestKittensRematchBlindCurseAntiCheatSSEEmoteAndFinishedLeave(t *testing.T)
 		"maxPlayers": 2,
 		"aiCount":    0,
 		"autoStart":  false,
-	}, map[string]string{guestTokenHeader: p1.GuestToken})
+	}, p1.Hdrs)
 	var pvpCreated kittensRoomEnvelopeResponse
 	_ = json.Unmarshal(recPvP.Body.Bytes(), &pvpCreated)
 	pvpID := pvpCreated.Room.ID
 
-	doJSON(t, mux, http.MethodPost, "/api/minigames/kittens/rooms/"+pvpID+"/join", map[string]any{}, map[string]string{guestTokenHeader: p2.GuestToken})
-	doJSON(t, mux, http.MethodPost, "/api/minigames/kittens/rooms/"+pvpID+"/start", map[string]any{}, map[string]string{guestTokenHeader: p1.GuestToken})
+	doJSON(t, mux, http.MethodPost, "/api/minigames/kittens/rooms/"+pvpID+"/join", map[string]any{}, p2.Hdrs)
+	doJSON(t, mux, http.MethodPost, "/api/minigames/kittens/rooms/"+pvpID+"/start", map[string]any{}, p1.Hdrs)
 
-	sseRec, sseCancel, sseDone := startSSESubscriber(t, mux, "/api/minigames/kittens/rooms/"+pvpID+"/stream?guestToken="+p2.GuestToken, nil)
+	sseRec, sseCancel, sseDone := startSSESubscriber(t, mux, "/api/minigames/kittens/rooms/"+pvpID+"/stream?token="+p2.JWT, nil)
 
 	recKittenEmote := doJSON(t, mux, http.MethodPost, "/api/minigames/kittens/rooms/"+pvpID+"/action", map[string]any{
 		"action":  "send_emote",
 		"emoteId": "cat",
-	}, map[string]string{guestTokenHeader: p1.GuestToken})
+	}, p1.Hdrs)
 	if recKittenEmote.Code != http.StatusOK {
 		t.Fatalf("kittens send_emote = %d %s", recKittenEmote.Code, recKittenEmote.Body.String())
 	}
@@ -720,14 +721,14 @@ func TestKittensRematchBlindCurseAntiCheatSSEEmoteAndFinishedLeave(t *testing.T)
 	pvpRm.Game.Players[1].Alive = false
 	pvpRm.Game.Players[1].Eliminated = true
 	pvpRm.Game.Players[1].EliminatedOrder = 1
-	pvpRm.Game.WinnerID = p1.Profile.ID
+	pvpRm.Game.WinnerID = p1.ID
 	pvpRm.Game.Phase = kittens.PhaseMatchOver
 	pvpRm.Game.FinalStandings = kittens.ComputeFinalStandings(pvpRm.Game)
 	persistCompletedKittensMatchIfNeeded(context.Background(), st, mgr, pvpRm)
 	pvpRm.mu.Unlock()
 
-	recRem1 := doJSON(t, mux, http.MethodPost, "/api/minigames/kittens/rooms/"+pvpID+"/rematch", map[string]any{}, map[string]string{guestTokenHeader: p1.GuestToken})
-	recRem2 := doJSON(t, mux, http.MethodPost, "/api/minigames/kittens/rooms/"+pvpID+"/rematch", map[string]any{}, map[string]string{guestTokenHeader: p2.GuestToken})
+	recRem1 := doJSON(t, mux, http.MethodPost, "/api/minigames/kittens/rooms/"+pvpID+"/rematch", map[string]any{}, p1.Hdrs)
+	recRem2 := doJSON(t, mux, http.MethodPost, "/api/minigames/kittens/rooms/"+pvpID+"/rematch", map[string]any{}, p2.Hdrs)
 	var rem1, rem2 kittensRematchResponse
 	_ = json.Unmarshal(recRem1.Body.Bytes(), &rem1)
 	_ = json.Unmarshal(recRem2.Body.Bytes(), &rem2)

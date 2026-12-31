@@ -104,16 +104,11 @@ func TestUnoOnline2PLifecycleZeroLeakSSEAndGuestClaim(t *testing.T) {
 	p1ID, p1JWT := signUserJWT(t, st, "uno_host_p1")
 	p1Hdrs := map[string]string{"Authorization": "Bearer " + p1JWT}
 
-	guestRec := doJSON(t, mux, http.MethodPost, "/api/minigames/guest-session", map[string]any{
-		"displayName": "Khách UNO P2",
-	}, nil)
-	if guestRec.Code != http.StatusCreated {
-		t.Fatalf("create guest P2 failed: %d %s", guestRec.Code, guestRec.Body.String())
-	}
-	var guestSess guestSessionResponse
-	_ = json.Unmarshal(guestRec.Body.Bytes(), &guestSess)
-	p2ID := guestSess.Profile.ID
-	p2Hdrs := map[string]string{guestTokenHeader: guestSess.GuestToken}
+	p2UUID, p2JWT := signUserJWT(t, st, "uno_member_p2")
+	p2ID := p2UUID.String()
+	p2Hdrs := map[string]string{"Authorization": "Bearer " + p2JWT}
+	_, specJWT := signUserJWT(t, st, "uno_spectator")
+	specHdrs := map[string]string{"Authorization": "Bearer " + specJWT}
 
 	// 1. P1 creates an online Classic 2P room.
 	recCreate := doJSON(t, mux, http.MethodPost, "/api/minigames/uno/rooms", map[string]any{
@@ -133,8 +128,8 @@ func TestUnoOnline2PLifecycleZeroLeakSSEAndGuestClaim(t *testing.T) {
 		t.Fatalf("unexpected created uno room: %+v", created.Room)
 	}
 
-	// 2. Public GET /api/minigames/uno/rooms lists the open waiting room.
-	recList := doJSON(t, mux, http.MethodGet, "/api/minigames/uno/rooms", nil, nil)
+	// 2. Member GET /api/minigames/uno/rooms lists the open waiting room.
+	recList := doJSON(t, mux, http.MethodGet, "/api/minigames/uno/rooms", nil, p2Hdrs)
 	if recList.Code != http.StatusOK || !strings.Contains(recList.Body.String(), created.Room.RoomCode) {
 		t.Fatalf("list uno rooms = %d %s", recList.Code, recList.Body.String())
 	}
@@ -170,8 +165,8 @@ func TestUnoOnline2PLifecycleZeroLeakSSEAndGuestClaim(t *testing.T) {
 		}()
 	}
 	startSSE(p1SSE, "?token="+url.QueryEscape(p1JWT))
-	startSSE(p2SSE, "?guestToken="+url.QueryEscape(guestSess.GuestToken))
-	startSSE(specSSE, "")
+	startSSE(p2SSE, "?token="+url.QueryEscape(p2JWT))
+	startSSE(specSSE, "?token="+url.QueryEscape(specJWT))
 	time.Sleep(50 * time.Millisecond)
 
 	// 5. P1 starts the match + P2 sends a cosmetic emote!
@@ -208,7 +203,7 @@ func TestUnoOnline2PLifecycleZeroLeakSSEAndGuestClaim(t *testing.T) {
 
 	recGetP1 := doJSON(t, mux, http.MethodGet, "/api/minigames/uno/rooms/"+created.Room.ID, nil, p1Hdrs)
 	recGetP2 := doJSON(t, mux, http.MethodGet, "/api/minigames/uno/rooms/"+created.Room.ID, nil, p2Hdrs)
-	recGetSpec := doJSON(t, mux, http.MethodGet, "/api/minigames/uno/rooms/"+created.Room.ID, nil, nil)
+	recGetSpec := doJSON(t, mux, http.MethodGet, "/api/minigames/uno/rooms/"+created.Room.ID, nil, specHdrs)
 
 	p1RawAll := recStart.Body.String() + "\n" + recGetP1.Body.String() + "\n" + p1SSE.BodyString()
 	p2RawAll := recEmote.Body.String() + "\n" + recGetP2.Body.String() + "\n" + p2SSE.BodyString()
@@ -425,55 +420,32 @@ func TestUnoOnline2PLifecycleZeroLeakSSEAndGuestClaim(t *testing.T) {
 		}
 	}
 
-	// 9. Verify Leaderboard, Search, Guest Rename, History, and Atomic Guest Claim!
-	recRename := doJSON(t, mux, http.MethodPatch, "/api/minigames/guest-session", map[string]any{
-		"displayName": "Vua Bài UNO",
-	}, p2Hdrs)
-	if recRename.Code != http.StatusOK {
-		t.Fatalf("rename guest = %d %s", recRename.Code, recRename.Body.String())
-	}
-
-	recLB := doJSON(t, mux, http.MethodGet, "/api/minigames/uno/leaderboard?mode=classic&search=Vua", nil, p2Hdrs)
+	// 9. Verify Leaderboard, Search, and History for members!
+	recLB := doJSON(t, mux, http.MethodGet, "/api/minigames/uno/leaderboard?mode=classic&search=uno_member_p2", nil, p2Hdrs)
 	if recLB.Code != http.StatusOK {
 		t.Fatalf("uno leaderboard = %d %s", recLB.Code, recLB.Body.String())
 	}
 	var lb mgmodel.UnoLeaderboardResponse
 	_ = json.Unmarshal(recLB.Body.Bytes(), &lb)
-	if lb.Total != 1 || len(lb.Entries) != 1 || lb.Entries[0].DisplayName != "Vua Bài UNO" || lb.Entries[0].ClassicWins != 1 || lb.MyEntry == nil || lb.MyEntry.EloRating <= 1200 {
-		t.Fatalf("unexpected uno leaderboard after rename: %+v", lb)
+	if lb.Total != 1 || len(lb.Entries) != 1 || lb.Entries[0].PlayerID != p2ID || lb.Entries[0].ClassicWins != 1 || lb.MyEntry == nil || lb.MyEntry.EloRating <= 1200 {
+		t.Fatalf("unexpected uno leaderboard: %+v", lb)
 	}
 
-	// Claim guest P2 into a new registered user -> moves UNO stats & history atomically!
-	claimUserID, claimJWT := signUserJWT(t, st, "uno_claimed_member")
-	claimHdrs := map[string]string{"Authorization": "Bearer " + claimJWT}
-	recClaim := doJSON(t, mux, http.MethodPost, "/api/minigames/guest-session/claim", map[string]any{
-		"guestToken": guestSess.GuestToken,
-	}, claimHdrs)
-	if recClaim.Code != http.StatusOK {
-		t.Fatalf("claim guest = %d %s", recClaim.Code, recClaim.Body.String())
-	}
-	var claimResp claimGuestResponse
-	_ = json.Unmarshal(recClaim.Body.Bytes(), &claimResp)
-	if !claimResp.Claimed || claimResp.MergedGames != 1 {
-		t.Fatalf("expected 1 merged UNO game on claim, got %+v", claimResp)
-	}
-
-	recMemberLB := doJSON(t, mux, http.MethodGet, "/api/minigames/uno/leaderboard?filter=member&mode=classic", nil, claimHdrs)
+	recMemberLB := doJSON(t, mux, http.MethodGet, "/api/minigames/uno/leaderboard?filter=member&mode=classic", nil, p2Hdrs)
 	var mlb mgmodel.UnoLeaderboardResponse
 	_ = json.Unmarshal(recMemberLB.Body.Bytes(), &mlb)
-	// Both registered members who played classic appear under filter=member&mode=classic, with winner at rank #1.
-	if mlb.Total != 2 || mlb.Entries[0].PlayerID != claimUserID.String() {
-		t.Fatalf("unexpected member uno leaderboard after claim: %+v", mlb)
+	if mlb.Total != 2 || mlb.Entries[0].PlayerID != p2ID {
+		t.Fatalf("unexpected member uno leaderboard: %+v", mlb)
 	}
 
-	recHist := doJSON(t, mux, http.MethodGet, "/api/minigames/uno/history?limit=10", nil, claimHdrs)
+	recHist := doJSON(t, mux, http.MethodGet, "/api/minigames/uno/history?limit=10", nil, p2Hdrs)
 	if recHist.Code != http.StatusOK {
 		t.Fatalf("uno history = %d %s", recHist.Code, recHist.Body.String())
 	}
 	var hist unoHistoryResponse
 	_ = json.Unmarshal(recHist.Body.Bytes(), &hist)
 	if hist.Total != 1 || len(hist.Matches) != 1 || hist.Matches[0].RoomCode != created.Room.RoomCode || !hist.Matches[0].Won {
-		t.Fatalf("unexpected uno history after claim: %+v", hist)
+		t.Fatalf("unexpected uno history: %+v", hist)
 	}
 }
 
