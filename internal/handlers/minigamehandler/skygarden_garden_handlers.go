@@ -31,7 +31,7 @@ func loadOrCreateCallerGardenLocked(
 		}
 		if doc != nil && len(doc.StateJSON) > 2 {
 			var g skygarden.GardenState
-			if err := json.Unmarshal(doc.StateJSON, &g); err == nil && len(g.Plots) == skygarden.TotalPlots {
+			if err := json.Unmarshal(doc.StateJSON, &g); err == nil && skygarden.HydrateGardenState(&g) {
 				g.OwnerName = ident.DisplayName
 				skygarden.AdvanceGarden(&g, g.LastTickSec, nowSec)
 				return &g, nil
@@ -44,7 +44,7 @@ func loadOrCreateCallerGardenLocked(
 		return fresh, nil
 	}
 
-	if rec, ok := mgr.memGardens[key]; ok && rec != nil && rec.Garden != nil {
+	if rec, ok := mgr.memGardens[key]; ok && rec != nil && rec.Garden != nil && skygarden.HydrateGardenState(rec.Garden) {
 		rec.Garden.OwnerName = ident.DisplayName
 		skygarden.AdvanceGarden(rec.Garden, rec.Garden.LastTickSec, nowSec)
 		rec.UpdatedAt = time.Unix(nowSec, 0).UTC()
@@ -143,7 +143,7 @@ func loadNeighborGardenLocked(
 			return nil, false, "", uuid.Nil, "", apperr.StatusMessage(http.StatusNotFound, "Không tìm thấy khu vườn hàng xóm")
 		}
 		var parsed skygarden.GardenState
-		if uErr := json.Unmarshal(doc.StateJSON, &parsed); uErr != nil || len(parsed.Plots) != skygarden.TotalPlots {
+		if uErr := json.Unmarshal(doc.StateJSON, &parsed); uErr != nil || !skygarden.HydrateGardenState(&parsed) {
 			return nil, false, "", uuid.Nil, "", apperr.StatusMessage(http.StatusNotFound, "Khu vườn hàng xóm chưa sẵn sàng")
 		}
 		skygarden.AdvanceGarden(&parsed, parsed.LastTickSec, nowSec)
@@ -151,7 +151,7 @@ func loadNeighborGardenLocked(
 	}
 
 	for _, rec := range mgr.memGardens {
-		if rec != nil && rec.PlayerID == uid && rec.Garden != nil {
+		if rec != nil && rec.PlayerID == uid && rec.Garden != nil && skygarden.HydrateGardenState(rec.Garden) {
 			skygarden.AdvanceGarden(rec.Garden, rec.Garden.LastTickSec, nowSec)
 			return rec.Garden, false, rec.PlayerType, rec.PlayerID, rec.AvatarSeed, nil
 		}
@@ -197,6 +197,7 @@ func getSkyGarden(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 	apperr.WriteExpressJSON(w, http.StatusOK, skyGardenGardenResponse{
 		Garden:       snap,
 		MarketPrices: skygarden.MarketPricesAt(snap.GardenSeed, nowSec),
+		HotDealItems: skygarden.MarketHotDealsAt(snap.GardenSeed, nowSec),
 		ServerNowSec: nowSec,
 	})
 }
@@ -247,6 +248,7 @@ func postSkyGardenAction(w http.ResponseWriter, r *http.Request, st *state.AppSt
 		Garden:       snap,
 		Result:       res,
 		MarketPrices: skygarden.MarketPricesAt(snap.GardenSeed, nowSec),
+		HotDealItems: skygarden.MarketHotDealsAt(snap.GardenSeed, nowSec),
 		ServerNowSec: nowSec,
 	})
 }
@@ -284,7 +286,7 @@ func listSkyGardenNeighbors(w http.ResponseWriter, r *http.Request, st *state.Ap
 		if qErr == nil {
 			for _, d := range docs {
 				var parsed skygarden.GardenState
-				if json.Unmarshal(d.StateJSON, &parsed) == nil && len(parsed.Plots) == skygarden.TotalPlots {
+				if json.Unmarshal(d.StateJSON, &parsed) == nil && skygarden.HydrateGardenState(&parsed) {
 					skygarden.AdvanceGarden(&parsed, parsed.LastTickSec, nowSec)
 					out = append(out, skygarden.SummarizeNeighbor(&parsed, false, d.AvatarSeed))
 				}

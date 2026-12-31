@@ -41,8 +41,48 @@ func TestSkyGardenPersistentGardenAndNeighborSocialInteractions(t *testing.T) {
 	if err := json.Unmarshal(getRec.Body.Bytes(), &gResp); err != nil {
 		t.Fatalf("decode /garden: %v", err)
 	}
-	if gResp.Garden == nil || gResp.Garden.OwnerID != p1ID.String() || len(gResp.MarketPrices) == 0 || gResp.ServerNowSec <= 0 {
+	if gResp.Garden == nil || gResp.Garden.OwnerID != p1ID.String() || len(gResp.MarketPrices) != 60 || len(gResp.HotDealItems) != 2 || gResp.ServerNowSec <= 0 {
 		t.Fatalf("unexpected initial garden response: %+v", gResp)
+	}
+	if len(gResp.Garden.Plots) != skygarden.TotalPlots || gResp.Garden.SchemaVersion != skygarden.SchemaVersionV2 {
+		t.Fatalf("expected 80-plot v2 garden, got plots=%d schema=%d", len(gResp.Garden.Plots), gResp.Garden.SchemaVersion)
+	}
+
+	// Verify v2 actions work cleanly via HTTP endpoint (claim_streak + complete_campaign_stage)
+	streakRec := doJSON(t, mux, http.MethodPost, "/api/minigames/skygarden/garden/action", map[string]any{
+		"actionId": "act-streak-1",
+		"type":     "claim_streak",
+	}, p1Hdrs)
+	if streakRec.Code != http.StatusOK {
+		t.Fatalf("POST /garden/action claim_streak = %d %s", streakRec.Code, streakRec.Body.String())
+	}
+	campRec := doJSON(t, mux, http.MethodPost, "/api/minigames/skygarden/garden/action", map[string]any{
+		"actionId": "act-camp-1-1",
+		"type":     "complete_campaign_stage",
+		"stageId":  "1-1",
+		"stars":    3,
+		"score":    1800,
+	}, p1Hdrs)
+	if campRec.Code != http.StatusOK {
+		t.Fatalf("POST /garden/action complete_campaign_stage = %d %s", campRec.Code, campRec.Body.String())
+	}
+
+	// Verify legacy 48-plot in-memory garden seamlessly hydrates to 80 plots on GET /garden
+	mgrHyd := skyGardenManagerForState(st)
+	mgrHyd.gardenMu.Lock()
+	if rec := mgrHyd.memGardens["user:"+p1ID.String()]; rec != nil && rec.Garden != nil {
+		rec.Garden.Plots = rec.Garden.Plots[:skygarden.LegacyTotalPlots]
+		rec.Garden.SchemaVersion = 1
+	}
+	mgrHyd.gardenMu.Unlock()
+	hydRec := doJSON(t, mux, http.MethodGet, "/api/minigames/skygarden/garden", nil, p1Hdrs)
+	if hydRec.Code != http.StatusOK {
+		t.Fatalf("GET /garden after legacy truncation = %d %s", hydRec.Code, hydRec.Body.String())
+	}
+	var hydResp skyGardenGardenResponse
+	_ = json.Unmarshal(hydRec.Body.Bytes(), &hydResp)
+	if hydResp.Garden == nil || len(hydResp.Garden.Plots) != skygarden.TotalPlots || hydResp.Garden.SchemaVersion != skygarden.SchemaVersionV2 || hydResp.Garden.Campaign.StarsByStage["1-1"] != 3 {
+		t.Fatalf("expected hydrated 80-plot garden preserving campaign stars, got %+v", hydResp.Garden)
 	}
 
 	// 2. Plant starter seed ("sunflower") in empty potted slot 2 with actionId + replay for idempotency!

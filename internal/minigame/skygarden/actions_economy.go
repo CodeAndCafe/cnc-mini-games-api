@@ -165,6 +165,7 @@ func (s *GardenState) actClaimQuest(p GardenActionPayload) (GardenActionResult, 
 		s.StarDust += q.RewardDust
 		s.Gems += q.RewardGems
 		s.addXP(40)
+		s.addMasteryPoints(40)
 		return GardenActionResult{
 			Success:   true,
 			XPDelta:   40,
@@ -180,32 +181,23 @@ func (s *GardenState) actClaimAlmanac(p GardenActionPayload) (GardenActionResult
 	if !ok {
 		return GardenActionResult{}, ErrInvalidItem
 	}
-	if s.ClaimedAlmanacMilestones[mid] {
+	if s.ClaimedAlmanacMilestones[mid] || (s.AchievementsClaimed != nil && s.AchievementsClaimed[mid]) {
 		return GardenActionResult{}, ErrAlreadyClaimed
 	}
-	count := 0
-	switch spec.Kind {
-	case "plants":
-		count = len(s.DiscoveredPlants)
-	case "hybrids":
-		for id, ok := range s.DiscoveredPlants {
-			if ok && PlantByID[id].IsHybrid {
-				count++
-			}
-		}
-	case "products":
-		count = len(s.DiscoveredProducts)
-	case "mutations":
-		count = len(s.DiscoveredMutations)
-	}
+	count := s.achievementProgress(spec.Kind)
 	if count < spec.Target {
 		return GardenActionResult{}, ErrRequirementNotMet
 	}
 	s.ClaimedAlmanacMilestones[mid] = true
+	if s.AchievementsClaimed == nil {
+		s.AchievementsClaimed = map[string]bool{}
+	}
+	s.AchievementsClaimed[mid] = true
 	s.Gold += spec.RewardGold
 	s.StarDust += spec.RewardDust
 	s.Gems += spec.RewardGems
 	s.addXP(spec.RewardXP)
+	s.addMasteryPoints(50)
 	return GardenActionResult{
 		Success:   true,
 		XPDelta:   spec.RewardXP,

@@ -63,7 +63,7 @@ func (s *GardenState) validateUnlockedPlot(plotIdx *int) (*PlotState, error) {
 		return nil, ErrInvalidPlot
 	}
 	idx := *plotIdx
-	if idx < 0 || idx >= TotalPlots || idx >= s.UnlockedTiers*PlotsPerTier {
+	if idx < 0 || idx >= len(s.Plots) || idx >= TotalPlots || idx >= s.UnlockedTiers*PlotsPerTier {
 		return nil, ErrInvalidPlot
 	}
 	return &s.Plots[idx], nil
@@ -139,6 +139,39 @@ func ApplyAction(s *GardenState, payload GardenActionPayload, nowSec int64) (Gar
 		res, err = s.actClaimQuest(payload)
 	case "claim_almanac":
 		res, err = s.actClaimAlmanac(payload)
+
+	// New v2.0 Actions
+	case "buy_decor":
+		res, err = s.actBuyDecor(payload)
+	case "place_decor":
+		res, err = s.actPlaceDecor(payload)
+	case "remove_decor":
+		res, err = s.actRemoveDecor(payload)
+	case "buy_booster":
+		res, err = s.actBuyBooster(payload)
+	case "use_booster":
+		res, err = s.actUseBooster(payload, nowSec)
+	case "batch_harvest":
+		res, err = s.actBatchHarvest(payload)
+	case "batch_water":
+		res, err = s.actBatchWater(payload)
+	case "batch_plant":
+		res, err = s.actBatchPlant(payload)
+	case "claim_streak":
+		res, err = s.actClaimStreak(nowSec)
+	case "claim_garden_pass":
+		res, err = s.actClaimGardenPass(payload)
+	case "claim_chapter_chest":
+		res, err = s.actClaimChapterChest(payload)
+	case "claim_achievement":
+		res, err = s.actClaimAchievement(payload)
+	case "claim_daily_chest":
+		res, err = s.actClaimDailyChest(payload)
+	case "trade_visitor":
+		res, err = s.actTradeVisitor(payload, nowSec)
+	case "complete_campaign_stage":
+		res, err = s.actCompleteCampaignStage(payload)
+
 	default:
 		return GardenActionResult{}, ErrInvalidAction
 	}
@@ -172,7 +205,7 @@ func (s *GardenState) actUnlockTier(p GardenActionPayload) (GardenActionResult, 
 	}
 	spec := TierCatalog[target]
 	cost := spec.UnlockGold
-	if s.Level >= spec.UnlockLevel {
+	if s.Level >= spec.UnlockLevel || (spec.UnlockStars > 0 && s.TotalCampaignStars() >= spec.UnlockStars) {
 		cost = 0
 	} else if s.Gold < cost {
 		return GardenActionResult{}, ErrInsufficientFunds
@@ -236,6 +269,12 @@ func (s *GardenState) actBuyItem(p GardenActionPayload) (GardenActionResult, err
 	itemID := strings.TrimSpace(p.ItemID)
 	kind := strings.ToLower(strings.TrimSpace(p.ItemKind))
 
+	if kind == "decor" || (kind == "" && DecorByID[itemID].ID != "") {
+		return s.actBuyDecor(GardenActionPayload{DecorID: itemID, Quantity: qty})
+	}
+	if kind == "booster" || (kind == "" && BoosterByID[itemID].ID != "") {
+		return s.actBuyBooster(GardenActionPayload{BoosterID: itemID, Quantity: qty})
+	}
 	if kind == "pot" || (kind == "" && PotByID[itemID].ID != "") {
 		spec, ok := PotByID[itemID]
 		if !ok {
@@ -296,16 +335,56 @@ func (s *GardenState) actBuyItem(p GardenActionPayload) (GardenActionResult, err
 	}, nil
 }
 
+func (s *GardenState) plantPlot(pl *PlotState, spec PlantSpec) error {
+	if pl.PotID == "" {
+		return ErrPotRequired
+	}
+	if pl.PlantID != "" {
+		return ErrPlotOccupied
+	}
+	if s.Seeds[spec.ID] <= 0 {
+		// Allow direct gold auto-buy for unlocked base seeds (or discovered hybrids).
+		if spec.IsHybrid && !s.DiscoveredPlants[spec.ID] {
+			return ErrInsufficientItems
+		}
+		if !spec.IsHybrid && spec.Tier >= s.UnlockedTiers {
+			return ErrRequirementNotMet
+		}
+		if s.Gold < spec.SeedCost {
+			return ErrInsufficientFunds
+		}
+		s.Gold -= spec.SeedCost
+	} else {
+		s.Seeds[spec.ID]--
+	}
+
+	tierIdx := pl.PlotIndex / PlotsPerTier
+	if tierIdx >= NumTiers {
+		tierIdx = NumTiers - 1
+	}
+	isStormOrRain := s.Weather.ID == WeatherRainy || s.Weather.ID == WeatherAuroraStorm
+	autoWater := s.Weather.AutoWater || (isStormOrRain && (TierCatalog[tierIdx].AutoWaterOnStorm || pl.PotID == "thunder_gold"))
+
+	s.PlantCounter++
+	pl.PlantID = spec.ID
+	pl.PlantSeq = s.PlantCounter
+	pl.Progress = 0
+	pl.ProgressRem = 0
+	pl.Watered = autoWater
+	pl.Mutation = MutationNone
+	pl.Pest = PestNone
+	pl.StealLocked = false
+	pl.StolenCount = 0
+	pl.BoostFert = false
+	pl.BoostMut = false
+	s.DiscoveredPlants[spec.ID] = true
+	return nil
+}
+
 func (s *GardenState) actPlant(p GardenActionPayload) (GardenActionResult, error) {
 	pl, err := s.validateUnlockedPlot(p.PlotIndex)
 	if err != nil {
 		return GardenActionResult{}, err
-	}
-	if pl.PotID == "" {
-		return GardenActionResult{}, ErrPotRequired
-	}
-	if pl.PlantID != "" {
-		return GardenActionResult{}, ErrPlotOccupied
 	}
 	plantID := strings.TrimSpace(p.PlantID)
 	if plantID == "" {
@@ -315,33 +394,9 @@ func (s *GardenState) actPlant(p GardenActionPayload) (GardenActionResult, error
 	if !ok {
 		return GardenActionResult{}, ErrInvalidItem
 	}
-	if s.Seeds[plantID] <= 0 {
-		// Allow direct gold auto-buy for unlocked base seeds (or discovered hybrids).
-		if spec.IsHybrid && !s.DiscoveredPlants[plantID] {
-			return GardenActionResult{}, ErrInsufficientItems
-		}
-		if !spec.IsHybrid && spec.Tier >= s.UnlockedTiers {
-			return GardenActionResult{}, ErrRequirementNotMet
-		}
-		if s.Gold < spec.SeedCost {
-			return GardenActionResult{}, ErrInsufficientFunds
-		}
-		s.Gold -= spec.SeedCost
-	} else {
-		s.Seeds[plantID]--
+	if err := s.plantPlot(pl, spec); err != nil {
+		return GardenActionResult{}, err
 	}
-
-	s.PlantCounter++
-	pl.PlantID = plantID
-	pl.PlantSeq = s.PlantCounter
-	pl.Progress = 0
-	pl.ProgressRem = 0
-	pl.Watered = s.Weather.AutoWater
-	pl.Mutation = MutationNone
-	pl.Pest = PestNone
-	pl.StealLocked = false
-	pl.StolenCount = 0
-	s.DiscoveredPlants[plantID] = true
 	return GardenActionResult{
 		Success:   true,
 		MessageVi: fmt.Sprintf("Đã gieo %s tại ô #%d", spec.NameVi, pl.PlotIndex+1),
@@ -377,24 +432,104 @@ func (s *GardenState) actClearPest(p GardenActionPayload) (GardenActionResult, e
 	if pl.Pest == PestNone {
 		return GardenActionResult{}, ErrNoPestOnPlot
 	}
-	_, _, _, _, pestRewardBps, _ := s.activePetBonuses()
+	pet := s.activePetBonuses()
 	rewardGold := 25
 	if pl.Pest == PestCrow {
 		rewardGold = 40
 	}
-	if pestRewardBps > 0 {
-		rewardGold = (rewardGold * (10000 + pestRewardBps)) / 10000
+	if pet.pestRewardBps > 0 {
+		rewardGold = (rewardGold * (10000 + pet.pestRewardBps)) / 10000
 	}
 	pl.Pest = PestNone
 	s.Gold += rewardGold
 	s.StarDust += 2
 	s.addXP(12)
 	s.Stats.PestsCleared++
+	s.bumpQuest("help_or_pest", 1)
 	return GardenActionResult{
 		Success:   true,
 		XPDelta:   12,
 		MessageVi: fmt.Sprintf("Đã dọn sâu hại ô #%d (+%d Vàng, +2 Bụi Sao)", pl.PlotIndex+1, rewardGold),
 	}, nil
+}
+
+type harvestOutcome struct {
+	spec   PlantSpec
+	yield  int
+	xpGain int
+	mut    MutationTier
+}
+
+func (s *GardenState) harvestPlot(pl *PlotState) harvestOutcome {
+	spec := PlantByID[pl.PlantID]
+	pm := plotModifiers(*pl)
+	pet := s.activePetBonuses()
+	tierIdx := pl.PlotIndex / PlotsPerTier
+	if tierIdx >= NumTiers {
+		tierIdx = NumTiers - 1
+	}
+	tSpec := TierCatalog[tierIdx]
+	dBonus := s.decorBonusesForTier(tierIdx)
+
+	// Base yield is 2 crops (minus 1 if stolen, guaranteeing >= 1 crop so owner is never soft-locked).
+	yield := 2 - pl.StolenCount
+	if yield < 1 {
+		yield = 1
+	}
+	if pl.BoostFert {
+		yield += 2
+	}
+	if pl.PotID == "galaxy_throne" && pl.PotLevel >= MaxPotLevel {
+		yield++
+	}
+	s.Crops[spec.ID] += yield
+	s.DiscoveredPlants[spec.ID] = true
+
+	totalGoldBonusBps := pm.goldBonusBps + tSpec.GoldBonusBps + dBonus.goldBonusBps + pet.goldBonusBps
+	bonusGold := (spec.BaseSell * totalGoldBonusBps) / 10000
+	dustGain := 1 + tSpec.BonusDustHarvest + dBonus.bonusDustHarvest
+	masteryGain := 10
+	if pl.Mutation != MutationNone {
+		rareKey := spec.ID + ":" + string(pl.Mutation)
+		s.RareCrops[rareKey]++
+		s.DiscoveredMutations[string(pl.Mutation)] = true
+		s.Stats.RareHarvests++
+		if pl.Mutation == MutationPrism {
+			dustGain = 5 + tSpec.BonusDustHarvest + dBonus.bonusDustHarvest
+		} else {
+			dustGain = 3 + tSpec.BonusDustHarvest + dBonus.bonusDustHarvest
+		}
+		masteryGain += 15
+		bonusGold += (spec.BaseSell * (MutationValueMultiplierBps(pl.Mutation) - 10000)) / 20000
+	}
+	s.StarDust += dustGain
+	if bonusGold > 0 {
+		s.Gold += bonusGold
+	}
+
+	totalXPBps := s.Weather.XPBonusBps + pm.xpBonusBps + tSpec.XPBonusBps + dBonus.xpBonusBps + pet.xpBonusBps
+	xpGain := (spec.XP * (10000 + totalXPBps)) / 10000
+	if xpGain < 1 {
+		xpGain = 1
+	}
+	s.addXP(xpGain)
+	s.addMasteryPoints(masteryGain)
+	s.Stats.TotalHarvests++
+	s.bumpQuest("harvest_crops", 1)
+
+	mut := pl.Mutation
+	pl.PlantID = ""
+	pl.Progress = 0
+	pl.ProgressRem = 0
+	pl.Watered = false
+	pl.Mutation = MutationNone
+	pl.Pest = PestNone
+	pl.StealLocked = false
+	pl.StolenCount = 0
+	pl.BoostFert = false
+	pl.BoostMut = false
+
+	return harvestOutcome{spec: spec, yield: yield, xpGain: xpGain, mut: mut}
 }
 
 func (s *GardenState) actHarvest(p GardenActionPayload) (GardenActionResult, error) {
@@ -408,53 +543,14 @@ func (s *GardenState) actHarvest(p GardenActionPayload) (GardenActionResult, err
 	if pl.Progress < ProgressMax {
 		return GardenActionResult{}, ErrNotRipe
 	}
-	spec := PlantByID[pl.PlantID]
-	_, _, _, _, goldBonusBps := plotModifiers(*pl)
-
-	// Base yield is 2 crops (minus 1 if stolen, guaranteeing >= 1 crop so owner is never soft-locked).
-	yield := 2 - pl.StolenCount
-	if yield < 1 {
-		yield = 1
-	}
-	s.Crops[spec.ID] += yield
-	s.DiscoveredPlants[spec.ID] = true
-
-	// Immediate bonus gold from pot enhancement & mutation discovery.
-	bonusGold := (spec.BaseSell * goldBonusBps) / 10000
-	if pl.Mutation != MutationNone {
-		rareKey := spec.ID + ":" + string(pl.Mutation)
-		s.RareCrops[rareKey]++
-		s.DiscoveredMutations[string(pl.Mutation)] = true
-		s.Stats.RareHarvests++
-		s.StarDust += 3
-		bonusGold += (spec.BaseSell * (MutationValueMultiplierBps(pl.Mutation) - 10000)) / 20000
-	} else {
-		s.StarDust++
-	}
-	if bonusGold > 0 {
-		s.Gold += bonusGold
-	}
-	s.addXP(spec.XP)
-	s.Stats.TotalHarvests++
-	s.bumpQuest("harvest_crops", 1)
-
-	mut := pl.Mutation
-	pl.PlantID = ""
-	pl.Progress = 0
-	pl.ProgressRem = 0
-	pl.Watered = false
-	pl.Mutation = MutationNone
-	pl.Pest = PestNone
-	pl.StealLocked = false
-	pl.StolenCount = 0
-
-	msg := fmt.Sprintf("Thu hoạch %dx %s (+%d XP)", yield, spec.NameVi, spec.XP)
-	if mut != MutationNone {
-		msg = fmt.Sprintf("Thu hoạch đột biến %s %s (+%d XP, +3 Bụi Sao)", mut, spec.NameVi, spec.XP)
+	out := s.harvestPlot(pl)
+	msg := fmt.Sprintf("Thu hoạch %dx %s (+%d XP)", out.yield, out.spec.NameVi, out.xpGain)
+	if out.mut != MutationNone {
+		msg = fmt.Sprintf("Thu hoạch đột biến %s %s (+%d XP)", out.mut, out.spec.NameVi, out.xpGain)
 	}
 	return GardenActionResult{
 		Success:   true,
-		XPDelta:   spec.XP,
+		XPDelta:   out.xpGain,
 		MessageVi: msg,
 	}, nil
 }
@@ -479,6 +575,14 @@ func (s *GardenState) actEnhancePot(p GardenActionPayload) (GardenActionResult, 
 	s.StarDust -= dustCost
 
 	chance := EnhanceSuccessBps(pl.PotLevel, pl.PotPityBps)
+	if s.ActiveBuffs != nil && s.ActiveBuffs.LuckyEnhanceCharges > 0 {
+		s.ActiveBuffs.LuckyEnhanceCharges--
+		chance += 2500
+		if chance > 10000 {
+			chance = 10000
+		}
+	}
+
 	salt := uint32(pl.PlotIndex+1)*7919 ^ uint32(s.ActionSeq+1)*104729 ^ uint32(pl.PotLevel+1)*31
 	roll := int(SkyHash32(s.GardenSeed^0x3b2a, salt) % 10000)
 	if roll < chance {
@@ -580,6 +684,7 @@ func (s *GardenState) actCollectHybrid() (GardenActionResult, error) {
 	s.Stats.HybridsBred++
 	s.StarDust += 6
 	s.addXP(spec.XP)
+	s.addMasteryPoints(45)
 	return GardenActionResult{
 		Success:   true,
 		XPDelta:   spec.XP,
@@ -668,6 +773,7 @@ func (s *GardenState) actCollectCraft(p GardenActionPayload) (GardenActionResult
 	s.Stats.ProductsCrafted++
 	s.StarDust += 2
 	s.addXP(pr.XP)
+	s.addMasteryPoints(20)
 	s.bumpQuest("craft_products", 1)
 	return GardenActionResult{
 		Success:   true,
@@ -696,12 +802,14 @@ func (s *GardenState) actFulfillAirship(p GardenActionPayload) (GardenActionResu
 		s.Crops[crate.ItemID] -= crate.Quantity
 	}
 
-	_, _, _, _, _, airshipBonusBps := s.activePetBonuses()
+	pet := s.activePetBonuses()
+	airshipBonusBps := pet.airshipBonusBps + s.globalAirshipDecorBonus()
 	goldReward := (crate.RewardGold * (10000 + airshipBonusBps)) / 10000
 	crate.Fulfilled = true
 	s.Gold += goldReward
 	s.StarDust += crate.RewardDust
 	s.addXP(crate.RewardXP)
+	s.addMasteryPoints(15)
 	s.bumpQuest("airship_crates", 1)
 
 	allDone := true
@@ -715,15 +823,18 @@ func (s *GardenState) actFulfillAirship(p GardenActionPayload) (GardenActionResu
 	msg := fmt.Sprintf("Đã chất kiện hàng #%d lên Khinh Khí Cầu (+%d Vàng)", crate.CrateIndex+1, goldReward)
 	if allDone {
 		grandGold := (s.Airship.GrandRewardGold * (10000 + airshipBonusBps)) / 10000
+		grandDust := s.Airship.GrandRewardDust
+		grandGems := s.Airship.GrandRewardGems
 		s.Gold += grandGold
-		s.StarDust += s.Airship.GrandRewardDust
-		s.Gems += s.Airship.GrandRewardGems
+		s.StarDust += grandDust
+		s.Gems += grandGems
 		s.addXP(s.Airship.GrandRewardXP)
+		s.addMasteryPoints(60)
 		xpTotal += s.Airship.GrandRewardXP
 		s.Stats.AirshipsLaunched++
 		nextSeq := s.Airship.OrderSeq + 1
 		s.Airship = generateAirshipOrder(s.GardenSeed, nextSeq, s.UnlockedTiers, s.Machines)
-		msg = fmt.Sprintf("Khinh Khí Cầu cất cánh! Nhận Rương Lớn +%d Vàng, +%d Bụi Sao, +%d Ngọc", grandGold, s.Airship.GrandRewardDust, s.Airship.GrandRewardGems)
+		msg = fmt.Sprintf("Khinh Khí Cầu cất cánh! Nhận Rương Lớn +%d Vàng, +%d Bụi Sao, +%d Ngọc", grandGold, grandDust, grandGems)
 	}
 	return GardenActionResult{
 		Success:   true,

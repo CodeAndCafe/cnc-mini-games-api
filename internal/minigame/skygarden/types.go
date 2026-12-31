@@ -1,42 +1,52 @@
 // Package skygarden implements the server-authoritative deterministic simulation engine
-// for mini-game #8 "Vuon May" (Sky Garden): 6 cloud tiers (48 plots), 24 plants (16 base + 8 hybrids),
-// 12 magic pots (+0..+10 enhancement with pity & 4 elemental gems), 6 cloud machines (18 products),
-// 4 evolvable guardian pets, Airship orders, Dynamic Sky Market, Almanac, Daily Quests,
-// NPC & online neighbor interactions, and multiplayer Harvest Festival / Co-op Beanstalk rooms.
+// for mini-game #8 "Vuon May" (Sky Garden) 2.0: 10 cloud tiers (80 plots, 3 decor pads/floor),
+// 36 plants (24 base + 12 hybrids with rarity tiers), 16 magic pots (+0..+10 enhancement with
+// pity & 4 elemental gems), 8 cloud machines (24 products), 8 evolvable guardian pets,
+// 8 placeable cloud decors, 8 consumable boosters, 6 global weathers, 4 mutations (incl. prism),
+// 18 campaign stages (6 chapters + star chests), 6 daily quests + 3 daily chests, 7-day streak,
+// 30-tier Garden Pass, 24 achievements, 4 visiting sky merchants, Airship orders, Dynamic Sky Market
+// with Hot Deals, NPC & online neighbor interactions, and multiplayer rooms.
 package skygarden
 
 import "errors"
 
 const (
-	GameSlug         = "skygarden"
-	NumTiers         = 6
-	PlotsPerTier     = 8
-	TotalPlots       = NumTiers * PlotsPerTier // 48
-	ProgressMax      = 10000
-	WeatherCycleSec  = 180
-	MarketEpochSec   = 300
-	HybridCraftSec   = 45
-	MaxPotLevel      = 10
-	MaxPetStage      = 3
-	MaxActionLog     = 64
-	MaxRoomEvents    = 80
-	MinRoomPlayers   = 2
-	MaxRoomPlayers   = 4
-	DefaultMatchSec  = 180
-	FestivalScale    = 12
-	CoopGoalScore    = 14000
-	DefaultELO       = 1200
-	MinELO           = 100
-	MaxEloDelta      = 60
-	WateredSpeedBps  = 2000
-	BugPenaltyBps    = 3500
-	CrowPenaltyBps   = 5000
-	MinEffSpeedBps   = 4000
-	MarketMinMultBps = 7000
-	MarketMaxMultBps = 15500
-	StartingGold     = 500
-	StartingStarDust = 15
-	StartingGems     = 20
+	ContractVersion      = "skygarden-v2"
+	SchemaVersionV2      = 2
+	GameSlug             = "skygarden"
+	NumTiers             = 10
+	PlotsPerTier         = 8
+	TotalPlots           = NumTiers * PlotsPerTier // 80
+	LegacyTotalPlots     = 48                      // 6 * 8 (v1)
+	DecorsPerTier        = 3
+	ProgressMax          = 10000
+	WeatherCycleSec      = 180
+	MarketEpochSec       = 300
+	VisitorEpochSec      = 1800
+	HybridCraftSec       = 45
+	MaxPotLevel          = 10
+	MaxPetStage          = 3
+	MaxGardenPassTier    = 30
+	MaxActionLog         = 64
+	MaxRoomEvents        = 80
+	MinRoomPlayers       = 2
+	MaxRoomPlayers       = 4
+	DefaultMatchSec      = 180
+	FestivalScale        = 12
+	CoopGoalScore        = 14000
+	DefaultELO           = 1200
+	MinELO               = 100
+	MaxEloDelta          = 60
+	WateredSpeedBps      = 2000
+	BugPenaltyBps        = 3500
+	CrowPenaltyBps       = 5000
+	MinEffSpeedBps       = 4000
+	MarketMinMultBps     = 7000
+	MarketMaxMultBps     = 15500
+	MarketHotDealMultBps = 18000
+	StartingGold         = 500
+	StartingStarDust     = 15
+	StartingGems         = 20
 )
 
 // Mode identifies the playable Sky Garden game modes.
@@ -100,14 +110,16 @@ const (
 	PlayerTypeBot   PlayerType = "bot"
 )
 
-// WeatherID identifies the 4 deterministic weather states.
+// WeatherID identifies the 6 deterministic global weather states.
 type WeatherID string
 
 const (
 	WeatherSunny        WeatherID = "sunny"
 	WeatherRainy        WeatherID = "rainy"
+	WeatherSakuraBreeze WeatherID = "sakura_breeze"
 	WeatherCrystalMist  WeatherID = "crystal_mist"
 	WeatherMeteorShower WeatherID = "meteor_shower"
+	WeatherAuroraStorm  WeatherID = "aurora_storm"
 )
 
 // WeatherSpec describes deterministic gameplay modifiers for a weather state.
@@ -117,6 +129,7 @@ type WeatherSpec struct {
 	SpeedBps    int       `json:"speedBps"`
 	PestBps     int       `json:"pestBps"`
 	MutBonusBps int       `json:"mutBonusBps"`
+	XPBonusBps  int       `json:"xpBonusBps,omitempty"`
 	AutoWater   bool      `json:"autoWater"`
 }
 
@@ -128,6 +141,7 @@ const (
 	MutationGolden  MutationTier = "golden"
 	MutationCrystal MutationTier = "crystal"
 	MutationNebula  MutationTier = "nebula"
+	MutationPrism   MutationTier = "prism"
 )
 
 // PestType identifies garden pest hazards.
@@ -139,7 +153,7 @@ const (
 	PestCrow PestType = "crow"
 )
 
-// PlantFamily groups the 24 plants across 6 elemental families.
+// PlantFamily groups the 36 plants across 8 elemental families.
 type PlantFamily string
 
 const (
@@ -149,21 +163,46 @@ const (
 	FamilyEmber  PlantFamily = "ember"
 	FamilyWind   PlantFamily = "wind"
 	FamilyCosmic PlantFamily = "cosmic"
+	FamilyStorm  PlantFamily = "storm"
+	FamilyAurora PlantFamily = "aurora"
 )
 
-// TierSpec describes one of the 6 cloud floors.
+// PlantRarity classifies plant rarity tiers for UI frames and rewards.
+type PlantRarity string
+
+const (
+	RarityCommon    PlantRarity = "common"
+	RarityUncommon  PlantRarity = "uncommon"
+	RarityRare      PlantRarity = "rare"
+	RarityEpic      PlantRarity = "epic"
+	RarityLegendary PlantRarity = "legendary"
+	RarityMythic    PlantRarity = "mythic"
+)
+
+// TierSpec describes one of the 10 cloud floors and its floor-wide passive buff.
 type TierSpec struct {
-	Index       int    `json:"index"`
-	NameVi      string `json:"nameVi"`
-	UnlockLevel int    `json:"unlockLevel"`
-	UnlockGold  int    `json:"unlockGold"`
+	Index            int    `json:"index"`
+	NameVi           string `json:"nameVi"`
+	SkyTheme         string `json:"skyTheme"`
+	UnlockLevel      int    `json:"unlockLevel"`
+	UnlockGold       int    `json:"unlockGold"`
+	UnlockStars      int    `json:"unlockStars"`
+	SpeedBps         int    `json:"speedBps,omitempty"`
+	MutBps           int    `json:"mutBps,omitempty"`
+	PestDefBps       int    `json:"pestDefBps,omitempty"`
+	GoldBonusBps     int    `json:"goldBonusBps,omitempty"`
+	XPBonusBps       int    `json:"xpBonusBps,omitempty"`
+	BonusDustHarvest int    `json:"bonusDustHarvest,omitempty"`
+	AutoWaterOnStorm bool   `json:"autoWaterOnStorm,omitempty"`
+	PassiveDescVi    string `json:"passiveDescVi"`
 }
 
-// PlantSpec describes one of the 24 plants (16 base + 8 secret hybrids).
+// PlantSpec describes one of the 36 plants (24 base + 12 secret hybrids).
 type PlantSpec struct {
 	ID         string      `json:"id"`
 	NameVi     string      `json:"nameVi"`
 	Family     PlantFamily `json:"family"`
+	Rarity     PlantRarity `json:"rarity"`
 	Tier       int         `json:"tier"`
 	SeedCost   int         `json:"seedCost"`
 	BaseSell   int         `json:"baseSell"`
@@ -175,16 +214,18 @@ type PlantSpec struct {
 	ParentB    string      `json:"parentB,omitempty"`
 }
 
-// PotSpec describes one of the 12 magic pots across 4 tiers.
+// PotSpec describes one of the 16 magic pots across 6 tiers.
 type PotSpec struct {
-	ID          string `json:"id"`
-	NameVi      string `json:"nameVi"`
-	Tier        int    `json:"tier"`
-	Cost        int    `json:"cost"`
-	SpeedBps    int    `json:"speedBps"`
-	MutBps      int    `json:"mutBps"`
-	PestDefBps  int    `json:"pestDefBps"`
-	StealDefBps int    `json:"stealDefBps"`
+	ID           string `json:"id"`
+	NameVi       string `json:"nameVi"`
+	Tier         int    `json:"tier"`
+	Cost         int    `json:"cost"`
+	SpeedBps     int    `json:"speedBps"`
+	MutBps       int    `json:"mutBps"`
+	PestDefBps   int    `json:"pestDefBps"`
+	StealDefBps  int    `json:"stealDefBps"`
+	GoldBonusBps int    `json:"goldBonusBps,omitempty"`
+	XPBonusBps   int    `json:"xpBonusBps,omitempty"`
 }
 
 // GemSpec describes one of the 4 elemental pot gems.
@@ -199,7 +240,7 @@ type GemSpec struct {
 	StealDefBps int    `json:"stealDefBps"`
 }
 
-// MachineSpec describes one of the 6 cloud processing machines.
+// MachineSpec describes one of the 8 cloud processing machines.
 type MachineSpec struct {
 	ID     string `json:"id"`
 	NameVi string `json:"nameVi"`
@@ -207,7 +248,7 @@ type MachineSpec struct {
 	Tier   int    `json:"tier"`
 }
 
-// ProductSpec describes one of the 18 crafted machine products.
+// ProductSpec describes one of the 24 crafted machine products.
 type ProductSpec struct {
 	ID          string         `json:"id"`
 	NameVi      string         `json:"nameVi"`
@@ -218,7 +259,7 @@ type ProductSpec struct {
 	XP          int            `json:"xp"`
 }
 
-// PetSpec describes one of the 4 evolvable guardian pets (stage 1..3).
+// PetSpec describes one of the 8 evolvable guardian pets (stage 1..3).
 type PetSpec struct {
 	ID              string `json:"id"`
 	NameVi          string `json:"nameVi"`
@@ -228,11 +269,106 @@ type PetSpec struct {
 	MutBps          [3]int `json:"mutBps"`
 	PestDefBps      [3]int `json:"pestDefBps"`
 	StealDefBps     [3]int `json:"stealDefBps"`
+	GoldBonusBps    [3]int `json:"goldBonusBps,omitempty"`
+	XPBonusBps      [3]int `json:"xpBonusBps,omitempty"`
+	AutoWaterPlots  [3]int `json:"autoWaterPlots,omitempty"`
 	PestRewardBps   int    `json:"pestRewardBps"`
 	AirshipBonusBps int    `json:"airshipBonusBps"`
 }
 
-// AlmanacMilestoneSpec describes one claimable discovery reward.
+// DecorSpec describes one of the 8 placeable cloud decors with floor or global buffs.
+type DecorSpec struct {
+	ID               string `json:"id"`
+	NameVi           string `json:"nameVi"`
+	Cost             int    `json:"cost"`
+	Scope            string `json:"scope"` // "floor" | "global"
+	SpeedBps         int    `json:"speedBps,omitempty"`
+	WaterBonusBps    int    `json:"waterBonusBps,omitempty"`
+	GoldBonusBps     int    `json:"goldBonusBps,omitempty"`
+	XPBonusBps       int    `json:"xpBonusBps,omitempty"`
+	MutBps           int    `json:"mutBps,omitempty"`
+	PestDefBps       int    `json:"pestDefBps,omitempty"`
+	StealDefBps      int    `json:"stealDefBps,omitempty"`
+	BonusDustHarvest int    `json:"bonusDustHarvest,omitempty"`
+	AirshipBonusBps  int    `json:"airshipBonusBps,omitempty"`
+}
+
+// BoosterSpec describes one of the 8 consumable boosters.
+type BoosterSpec struct {
+	ID         string `json:"id"`
+	NameVi     string `json:"nameVi"`
+	CostGold   int    `json:"costGold"`
+	CostGems   int    `json:"costGems,omitempty"`
+	TargetKind string `json:"targetKind"` // "plot" | "global"
+}
+
+// CampaignStageSpec describes one of the 18 playable campaign stages (6 chapters x 3 stages).
+type CampaignStageSpec struct {
+	ID                string    `json:"id"`
+	Chapter           int       `json:"chapter"`
+	Index             int       `json:"index"` // 1..18
+	TitleVi           string    `json:"titleVi"`
+	HostNPC           string    `json:"hostNpc"`
+	IsBoss            bool      `json:"isBoss,omitempty"`
+	TimeScale         int       `json:"timeScale"`
+	DurationSec       int       `json:"durationSec"`
+	WeatherHint       WeatherID `json:"weatherHint"`
+	FirstClearGold    int       `json:"firstClearGold"`
+	FirstClearDust    int       `json:"firstClearDust"`
+	FirstClearGems    int       `json:"firstClearGems,omitempty"`
+	MasteryRewardKind string    `json:"masteryRewardKind"` // "booster" | "pot" | "decor" | "pet"
+	MasteryRewardID   string    `json:"masteryRewardId"`
+	MasteryRewardQty  int       `json:"masteryRewardQty"`
+}
+
+// ChapterChestSpec describes one of the 6 campaign star milestone chests.
+type ChapterChestSpec struct {
+	ID            string `json:"id"`
+	Chapter       int    `json:"chapter"`
+	StarsRequired int    `json:"starsRequired"`
+	RewardGold    int    `json:"rewardGold"`
+	RewardDust    int    `json:"rewardStarDust"`
+	RewardGems    int    `json:"rewardGems"`
+	BoosterID     string `json:"boosterId,omitempty"`
+	BoosterQty    int    `json:"boosterQty,omitempty"`
+}
+
+// DailyChestSpec describes one of the 3 daily quest milestone chests (2, 4, 6 completed).
+type DailyChestSpec struct {
+	ID            string `json:"id"`
+	RequiredCount int    `json:"requiredCount"`
+	RewardGold    int    `json:"rewardGold"`
+	RewardDust    int    `json:"rewardStarDust"`
+	RewardGems    int    `json:"rewardGems"`
+	BoosterID     string `json:"boosterId,omitempty"`
+	BoosterQty    int    `json:"boosterQty,omitempty"`
+	MasteryPoints int    `json:"masteryPoints"`
+}
+
+// StreakRewardSpec describes one day (1..7) of the 7-day login streak calendar.
+type StreakRewardSpec struct {
+	Day        int    `json:"day"`
+	RewardGold int    `json:"rewardGold,omitempty"`
+	RewardDust int    `json:"rewardStarDust,omitempty"`
+	RewardGems int    `json:"rewardGems,omitempty"`
+	BoosterID  string `json:"boosterId,omitempty"`
+	BoosterQty int    `json:"boosterQty,omitempty"`
+	DecorID    string `json:"decorId,omitempty"`
+}
+
+// GardenPassTierSpec describes one of the 30 free Garden Pass progression tiers.
+type GardenPassTierSpec struct {
+	Tier           int    `json:"tier"`
+	PointsRequired int    `json:"pointsRequired"`
+	RewardGold     int    `json:"rewardGold,omitempty"`
+	RewardDust     int    `json:"rewardStarDust,omitempty"`
+	RewardGems     int    `json:"rewardGems,omitempty"`
+	RewardKind     string `json:"rewardKind,omitempty"` // "booster" | "pot" | "decor"
+	RewardItemID   string `json:"rewardItemId,omitempty"`
+	RewardItemQty  int    `json:"rewardItemQty,omitempty"`
+}
+
+// AlmanacMilestoneSpec describes one claimable discovery milestone (legacy 8).
 type AlmanacMilestoneSpec struct {
 	ID         string `json:"id"`
 	LabelVi    string `json:"labelVi"`
@@ -244,7 +380,39 @@ type AlmanacMilestoneSpec struct {
 	RewardXP   int    `json:"rewardXp"`
 }
 
-// PlotState represents one of the 48 cloud garden plots.
+// AchievementSpec describes one of the 24 claimable lifetime achievements (incl. legacy 8).
+type AchievementSpec struct {
+	ID         string `json:"id"`
+	Category   string `json:"category"` // "collection" | "farm" | "campaign" | "social"
+	LabelVi    string `json:"labelVi"`
+	Kind       string `json:"kind"`
+	Target     int    `json:"target"`
+	RewardGold int    `json:"rewardGold"`
+	RewardDust int    `json:"rewardStarDust"`
+	RewardGems int    `json:"rewardGems"`
+	RewardXP   int    `json:"rewardXp"`
+}
+
+// VisitorOfferSpec describes one trade deal offered by a Visiting Sky Merchant.
+type VisitorOfferSpec struct {
+	OfferIndex int    `json:"offerIndex"`
+	LabelVi    string `json:"labelVi"`
+	CostKind   string `json:"costKind"` // "gold" | "dust" | "gems"
+	CostAmount int    `json:"costAmount"`
+	RewardKind string `json:"rewardKind"` // "booster" | "pot" | "decor" | "gems" | "gold"
+	RewardID   string `json:"rewardId,omitempty"`
+	RewardQty  int    `json:"rewardQty"`
+	BonusDust  int    `json:"bonusStarDust,omitempty"`
+}
+
+// VisitorSpec describes one of the 4 Visiting Sky Merchants rotating every 30 minutes.
+type VisitorSpec struct {
+	ID     string             `json:"id"`
+	NameVi string             `json:"nameVi"`
+	Offers []VisitorOfferSpec `json:"offers"`
+}
+
+// PlotState represents one of the 80 cloud garden plots.
 type PlotState struct {
 	PlotIndex   int          `json:"plotIndex"`
 	PotID       string       `json:"potId,omitempty"`
@@ -260,6 +428,35 @@ type PlotState struct {
 	Pest        PestType     `json:"pest"`
 	StealLocked bool         `json:"stealLocked"`
 	StolenCount int          `json:"stolenCount"`
+	BoostFert   bool         `json:"boostFert,omitempty"`
+	BoostMut    bool         `json:"boostMut,omitempty"`
+}
+
+// ActiveBuffsState tracks timed global booster buffs and enhance charges.
+type ActiveBuffsState struct {
+	PestWardUntilSec        int64     `json:"pestWardUntilSec,omitempty"`
+	WeatherOverrideID       WeatherID `json:"weatherOverrideId,omitempty"`
+	WeatherOverrideUntilSec int64     `json:"weatherOverrideUntilSec,omitempty"`
+	LuckyEnhanceCharges     int       `json:"luckyEnhanceCharges,omitempty"`
+}
+
+// CampaignProgressState tracks player progress across the 18 campaign stages and 6 star chests.
+type CampaignProgressState struct {
+	StarsByStage         map[string]int  `json:"starsByStage"`
+	BestScoreByStage     map[string]int  `json:"bestScoreByStage"`
+	ClaimedChapterChests map[string]bool `json:"claimedChapterChests"`
+}
+
+// StreakState tracks the 7-day login streak cycle.
+type StreakState struct {
+	Day             int   `json:"day"`
+	LastClaimDayKey int64 `json:"lastClaimDayKey"`
+}
+
+// GardenPassState tracks free 30-tier Garden Pass mastery points and claimed tiers.
+type GardenPassState struct {
+	Points       int          `json:"points"`
+	ClaimedTiers map[int]bool `json:"claimedTiers"`
 }
 
 // MachineState tracks one owned cloud machine and its active/completed craft job.
@@ -337,6 +534,7 @@ type GardenStats struct {
 
 // GardenState is the complete authoritative state for one player's Sky Garden.
 type GardenState struct {
+	SchemaVersion            int                      `json:"schemaVersion,omitempty"`
 	OwnerID                  string                   `json:"ownerId"`
 	OwnerName                string                   `json:"ownerName"`
 	Mode                     Mode                     `json:"mode"`
@@ -353,8 +551,8 @@ type GardenState struct {
 	Level                    int                      `json:"level"`
 	XP                       int                      `json:"xp"`
 	NextLevelXP              int                      `json:"nextLevelXp"`
-	UnlockedTiers            int                      `json:"unlockedTiers"` // 1..6
-	Plots                    []PlotState              `json:"plots"`         // len 48
+	UnlockedTiers            int                      `json:"unlockedTiers"` // 1..10
+	Plots                    []PlotState              `json:"plots"`         // len 80
 	Seeds                    map[string]int           `json:"seeds"`
 	Crops                    map[string]int           `json:"crops"`
 	RareCrops                map[string]int           `json:"rareCrops"` // key: plantId:mutation
@@ -375,29 +573,53 @@ type GardenState struct {
 	Stats                    GardenStats              `json:"stats"`
 	ProsperityScore          int                      `json:"prosperityScore"`
 	AppliedActionIDs         []string                 `json:"appliedActionIds,omitempty"`
+
+	// Additive v2.0 extension fields (all omitempty for seamless v1->v2 migration).
+	DecorsBag           map[string]int         `json:"decorsBag,omitempty"`
+	FloorDecors         map[int][]string       `json:"floorDecors,omitempty"`
+	BoostersBag         map[string]int         `json:"boostersBag,omitempty"`
+	ActiveBuffs         *ActiveBuffsState      `json:"activeBuffs,omitempty"`
+	Campaign            *CampaignProgressState `json:"campaign,omitempty"`
+	Streak              *StreakState           `json:"streak,omitempty"`
+	GardenPass          *GardenPassState       `json:"gardenPass,omitempty"`
+	AchievementsClaimed map[string]bool        `json:"achievementsClaimed,omitempty"`
+	DailyChestsClaimed  map[string]bool        `json:"dailyChestsClaimed,omitempty"`
+	VisitorClaims       map[string]bool        `json:"visitorClaims,omitempty"`
 }
 
 // GardenActionPayload is the unified client request payload for /garden/action and /rooms/{id}/action.
 type GardenActionPayload struct {
-	ActionID   string `json:"actionId,omitempty"`
-	Type       string `json:"type"`
-	PlotIndex  *int   `json:"plotIndex,omitempty"`
-	TierIndex  *int   `json:"tierIndex,omitempty"`
-	ItemID     string `json:"itemId,omitempty"`
-	ItemKind   string `json:"itemKind,omitempty"` // "seed" | "pot" | "gem" | "crop" | "rare_crop" | "product"
-	Quantity   int    `json:"quantity,omitempty"`
-	PotID      string `json:"potId,omitempty"`
-	GemID      string `json:"gemId,omitempty"`
-	PlantID    string `json:"plantId,omitempty"`
-	ParentA    string `json:"parentA,omitempty"`
-	ParentB    string `json:"parentB,omitempty"`
-	MachineID  string `json:"machineId,omitempty"`
-	RecipeID   string `json:"recipeId,omitempty"`
-	CrateIndex *int   `json:"crateIndex,omitempty"`
-	PetID      string `json:"petId,omitempty"`
-	QuestID    string `json:"questId,omitempty"`
-	Milestone  string `json:"milestoneId,omitempty"`
-	Mutation   string `json:"mutation,omitempty"`
+	ActionID      string `json:"actionId,omitempty"`
+	Type          string `json:"type"`
+	PlotIndex     *int   `json:"plotIndex,omitempty"`
+	PlotIndices   []int  `json:"plotIndices,omitempty"`
+	TierIndex     *int   `json:"tierIndex,omitempty"`
+	ItemID        string `json:"itemId,omitempty"`
+	ItemKind      string `json:"itemKind,omitempty"` // "seed" | "pot" | "gem" | "decor" | "booster" | "crop" | "rare_crop" | "product"
+	Quantity      int    `json:"quantity,omitempty"`
+	PotID         string `json:"potId,omitempty"`
+	GemID         string `json:"gemId,omitempty"`
+	PlantID       string `json:"plantId,omitempty"`
+	ParentA       string `json:"parentA,omitempty"`
+	ParentB       string `json:"parentB,omitempty"`
+	MachineID     string `json:"machineId,omitempty"`
+	RecipeID      string `json:"recipeId,omitempty"`
+	CrateIndex    *int   `json:"crateIndex,omitempty"`
+	PetID         string `json:"petId,omitempty"`
+	QuestID       string `json:"questId,omitempty"`
+	Milestone     string `json:"milestoneId,omitempty"`
+	Mutation      string `json:"mutation,omitempty"`
+	DecorID       string `json:"decorId,omitempty"`
+	DecorSlot     *int   `json:"decorSlot,omitempty"`
+	BoosterID     string `json:"boosterId,omitempty"`
+	StageID       string `json:"stageId,omitempty"`
+	Stars         int    `json:"stars,omitempty"`
+	Score         int    `json:"score,omitempty"`
+	PassTier      *int   `json:"passTier,omitempty"`
+	ChapterID     string `json:"chapterId,omitempty"`
+	AchievementID string `json:"achievementId,omitempty"`
+	ChestID       string `json:"chestId,omitempty"`
+	OfferIndex    *int   `json:"offerIndex,omitempty"`
 }
 
 // GardenActionResult summarizes the outcome of one applied action.

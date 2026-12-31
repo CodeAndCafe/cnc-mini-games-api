@@ -9,7 +9,7 @@ func assertGardenInvariants(t *testing.T, g *GardenState) {
 			g.Gold, g.StarDust, g.Gems, g.XP, g.Level)
 	}
 	if g.UnlockedTiers < 1 || g.UnlockedTiers > NumTiers {
-		t.Fatalf("unlockedTiers=%d out of [1..6]", g.UnlockedTiers)
+		t.Fatalf("unlockedTiers=%d out of [1..%d]", g.UnlockedTiers, NumTiers)
 	}
 	if len(g.Plots) != TotalPlots {
 		t.Fatalf("len(Plots)=%d want %d", len(g.Plots), TotalPlots)
@@ -39,6 +39,16 @@ func assertGardenInvariants(t *testing.T, g *GardenState) {
 			t.Fatalf("negative product %s=%d", k, v)
 		}
 	}
+	for k, v := range g.DecorsBag {
+		if v < 0 {
+			t.Fatalf("negative decor %s=%d", k, v)
+		}
+	}
+	for k, v := range g.BoostersBag {
+		if v < 0 {
+			t.Fatalf("negative booster %s=%d", k, v)
+		}
+	}
 	for i, pl := range g.Plots {
 		if pl.PotLevel < 0 || pl.PotLevel > MaxPotLevel {
 			t.Fatalf("plot %d potLevel=%d out of [0..10]", i, pl.PotLevel)
@@ -53,9 +63,10 @@ func assertGardenInvariants(t *testing.T, g *GardenState) {
 }
 
 // TestFuzz520VirtualTime72HourZeroDriftAndInvariants runs 520 deterministic 72-hour
-// virtual-time simulations proving:
+// virtual-time simulations covering both legacy and v2 features (decors, weather scrolls,
+// pest ward bell, boosters, sakura_bunny auto-water) proving:
 // 1. Strictly zero catchup drift between 1 big 72h jump and incremental ticks.
-// 2. Hard invariants (non-negative currencies/inventory, potLevel in [0..10], unlockedTiers in [1..6]).
+// 2. Hard invariants (non-negative currencies/inventory, potLevel in [0..10], unlockedTiers in [1..10]).
 // 3. Zero soft-lock: every fresh garden generates positive gold growth over time.
 func TestFuzz520VirtualTime72HourZeroDriftAndInvariants(t *testing.T) {
 	const totalTrials = 520
@@ -70,7 +81,7 @@ func TestFuzz520VirtualTime72HourZeroDriftAndInvariants(t *testing.T) {
 		}
 		gJump := NewGarden("fuzz-u", "Fuzz", mode, seed, baseSec)
 
-		// Perform a deterministic sequence of varied player actions before the 72h jump.
+		// Perform a deterministic sequence of varied v1 + v2 player actions before the 72h jump.
 		now := baseSec + int64((seed%17)+1)
 		plotIdx := int(seed % 4)
 		_, _ = ApplyAction(gJump, GardenActionPayload{Type: "water", PlotIndex: intPtr(plotIdx)}, now)
@@ -83,6 +94,23 @@ func TestFuzz520VirtualTime72HourZeroDriftAndInvariants(t *testing.T) {
 		}
 		if trial%7 == 0 {
 			_, _ = ApplyAction(gJump, GardenActionPayload{Type: "enhance_pot", PlotIndex: intPtr(0)}, now+20)
+		}
+		if trial%9 == 0 {
+			gJump.DecorsBag["cloud_windmill"] = 1
+			_, _ = ApplyAction(gJump, GardenActionPayload{Type: "place_decor", TierIndex: intPtr(0), DecorSlot: intPtr(0), DecorID: "cloud_windmill"}, now+22)
+		}
+		if trial%11 == 0 {
+			gJump.BoostersBag["pest_ward_bell"] = 1
+			_, _ = ApplyAction(gJump, GardenActionPayload{Type: "use_booster", BoosterID: "pest_ward_bell"}, now+25)
+		}
+		if trial%13 == 0 {
+			gJump.BoostersBag["meteor_charm"] = 1
+			_, _ = ApplyAction(gJump, GardenActionPayload{Type: "use_booster", BoosterID: "meteor_charm"}, now+28)
+		}
+		if trial%17 == 0 {
+			gJump.Pets["sakura_bunny"].Unlocked = true
+			gJump.Pets["sakura_bunny"].Stage = 2
+			gJump.ActivePetID = "sakura_bunny"
 		}
 
 		// Clone right before the 72-hour jump and verify 1 big jump == incremental ticks (0 drift!).

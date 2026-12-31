@@ -53,6 +53,7 @@ type SkyGardenRoomSnapshotDTO struct {
 type skyGardenGardenResponse struct {
 	Garden       *skygarden.GardenState `json:"garden"`
 	MarketPrices map[string]int         `json:"marketPrices"`
+	HotDealItems []string               `json:"hotDealItems,omitempty"`
 	ServerNowSec int64                  `json:"serverNowSec"`
 }
 
@@ -60,6 +61,7 @@ type skyGardenGardenActionResponse struct {
 	Garden       *skygarden.GardenState       `json:"garden"`
 	Result       skygarden.GardenActionResult `json:"result"`
 	MarketPrices map[string]int               `json:"marketPrices"`
+	HotDealItems []string                     `json:"hotDealItems,omitempty"`
 	ServerNowSec int64                        `json:"serverNowSec"`
 }
 

@@ -208,7 +208,7 @@ func InteractNeighbor(visitor, target *GardenState, payload NeighborInteractPayl
 	}
 
 	idx := payload.PlotIndex
-	if idx < 0 || idx >= TotalPlots || idx >= target.UnlockedTiers*PlotsPerTier {
+	if idx < 0 || idx >= len(target.Plots) || idx >= TotalPlots || idx >= target.UnlockedTiers*PlotsPerTier {
 		return NeighborInteractResult{}, ErrInvalidPlot
 	}
 	pl := &target.Plots[idx]
@@ -232,6 +232,7 @@ func InteractNeighbor(visitor, target *GardenState, payload NeighborInteractPayl
 		visitor.addXP(10)
 		visitor.Stats.NeighborsHelped++
 		visitor.bumpQuest("water_plots", 1)
+		visitor.bumpQuest("help_or_pest", 1)
 		res.Success = true
 		res.GoldEarned = 25
 		res.DustEarned = 1
@@ -242,10 +243,10 @@ func InteractNeighbor(visitor, target *GardenState, payload NeighborInteractPayl
 		if pl.Pest == PestNone {
 			return NeighborInteractResult{}, ErrNoPestOnPlot
 		}
-		_, _, _, _, pestRewardBps, _ := visitor.activePetBonuses()
+		pet := visitor.activePetBonuses()
 		gold := 45
-		if pestRewardBps > 0 {
-			gold = (gold * (10000 + pestRewardBps)) / 10000
+		if pet.pestRewardBps > 0 {
+			gold = (gold * (10000 + pet.pestRewardBps)) / 10000
 		}
 		pl.Pest = PestNone
 		visitor.Gold += gold
@@ -253,6 +254,7 @@ func InteractNeighbor(visitor, target *GardenState, payload NeighborInteractPayl
 		visitor.addXP(15)
 		visitor.Stats.NeighborsHelped++
 		visitor.Stats.PestsCleared++
+		visitor.bumpQuest("help_or_pest", 1)
 		res.Success = true
 		res.GoldEarned = gold
 		res.DustEarned = 2
@@ -269,9 +271,10 @@ func InteractNeighbor(visitor, target *GardenState, payload NeighborInteractPayl
 		// Lock immediately so neither retries nor concurrent actors can double-steal this harvest cycle.
 		pl.StealLocked = true
 
-		_, _, _, potStealDef, _ := plotModifiers(*pl)
-		_, _, _, petStealDef, _, _ := target.activePetBonuses()
-		totalDef := potStealDef + petStealDef
+		pm := plotModifiers(*pl)
+		tPet := target.activePetBonuses()
+		dBonus := target.decorBonusesForTier(idx / PlotsPerTier)
+		totalDef := pm.stealDefBps + tPet.stealDefBps + dBonus.stealDefBps
 		if totalDef > 8500 {
 			totalDef = 8500
 		}

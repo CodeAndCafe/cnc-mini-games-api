@@ -26,35 +26,85 @@ func floorDiv(a, b int64) int64 {
 }
 
 // WeatherAt returns the deterministic WeatherSpec for gardenSeed at unix timestamp tsSec.
+// Rolls SkyHash32(seed, epoch * 0x9e3779b1) % 100 across 6 global weathers:
+//
+//	0..33 sunny, 34..58 rainy, 59..73 sakura_breeze,
+//	74..85 crystal_mist, 86..93 meteor_shower, 94..99 aurora_storm
 func WeatherAt(gardenSeed uint32, tsSec int64) WeatherSpec {
 	epoch := floorDiv(tsSec, WeatherCycleSec)
 	salt := uint32(epoch) * 0x9e3779b1
 	roll := SkyHash32(gardenSeed, salt) % 100
 	switch {
-	case roll < 45:
+	case roll < 34:
 		return WeatherCatalog[WeatherSunny]
-	case roll < 75:
+	case roll < 59:
 		return WeatherCatalog[WeatherRainy]
-	case roll < 92:
+	case roll < 74:
+		return WeatherCatalog[WeatherSakuraBreeze]
+	case roll < 86:
 		return WeatherCatalog[WeatherCrystalMist]
-	default:
+	case roll < 94:
 		return WeatherCatalog[WeatherMeteorShower]
+	default:
+		return WeatherCatalog[WeatherAuroraStorm]
 	}
 }
 
-// MarketPriceMultBps returns the deterministic market price multiplier in [7000..15500] bps
+// EffectiveWeatherAt returns the active WeatherSpec accounting for timed weather booster overrides.
+func EffectiveWeatherAt(s *GardenState, tsSec int64) WeatherSpec {
+	if s != nil && s.ActiveBuffs != nil && s.ActiveBuffs.WeatherOverrideID != "" && tsSec < s.ActiveBuffs.WeatherOverrideUntilSec {
+		if spec, ok := WeatherCatalog[s.ActiveBuffs.WeatherOverrideID]; ok {
+			return spec
+		}
+	}
+	if s == nil {
+		return WeatherCatalog[WeatherSunny]
+	}
+	return WeatherAt(s.GardenSeed, tsSec)
+}
+
+// MarketHotDealIndices returns the 2 deterministic Hot Deal indices in MarketItemOrder for marketEpoch.
+func MarketHotDealIndices(gardenSeed uint32, marketEpoch int64) (int, int) {
+	n := uint32(len(MarketItemOrder))
+	if n == 0 {
+		return -1, -1
+	}
+	idx1 := int(SkyHash32(gardenSeed^0x77c3, uint32(marketEpoch)) % n)
+	idx2 := int(SkyHash32(gardenSeed^0x77c3, uint32(marketEpoch)*37+1) % n)
+	if idx2 == idx1 && n > 1 {
+		idx2 = (idx2 + 1) % int(n)
+	}
+	return idx1, idx2
+}
+
+// MarketHotDealsAt returns the 2 deterministic Hot Deal item IDs for tsSec.
+func MarketHotDealsAt(gardenSeed uint32, tsSec int64) []string {
+	epoch := floorDiv(tsSec, MarketEpochSec)
+	idx1, idx2 := MarketHotDealIndices(gardenSeed, epoch)
+	if idx1 < 0 || idx2 < 0 || idx1 >= len(MarketItemOrder) || idx2 >= len(MarketItemOrder) {
+		return []string{}
+	}
+	return []string{MarketItemOrder[idx1], MarketItemOrder[idx2]}
+}
+
+// MarketPriceMultBps returns the deterministic market price multiplier in bps
 // for itemID during marketEpoch = floor(tsSec / 300).
+// Returns 18000 (180%) for the 2 epoch Hot Deals and [7000..15500] otherwise.
 func MarketPriceMultBps(gardenSeed uint32, marketEpoch int64, itemID string) int {
 	itemIdx, ok := MarketIndexByID[itemID]
 	if !ok {
 		return 10000
+	}
+	hot1, hot2 := MarketHotDealIndices(gardenSeed, marketEpoch)
+	if itemIdx == hot1 || itemIdx == hot2 {
+		return MarketHotDealMultBps
 	}
 	salt := uint32(marketEpoch)*131 + uint32(itemIdx)
 	h := SkyHash32(gardenSeed^0x51a7, salt)
 	return MarketMinMultBps + int(h%uint32(MarketMaxMultBps-MarketMinMultBps+1))
 }
 
-// MarketPricesAt computes the full deterministic market multiplier map for all 42 tradable items.
+// MarketPricesAt computes the full deterministic market multiplier map for all 60 tradable items.
 func MarketPricesAt(gardenSeed uint32, tsSec int64) map[string]int {
 	epoch := floorDiv(tsSec, MarketEpochSec)
 	out := make(map[string]int, len(MarketItemOrder))
@@ -77,7 +127,7 @@ func SeedFromString(s string) uint32 {
 	return h
 }
 
-// NewGarden initializes a fresh Sky Garden matching Section 1 of the contract verbatim.
+// NewGarden initializes a fresh Sky Garden 2.0 matching the locked contract.
 func NewGarden(ownerID, ownerName string, mode Mode, seed uint32, nowSec int64) *GardenState {
 	if !IsValidMode(mode) {
 		mode = ModeZenGarden
@@ -124,6 +174,7 @@ func NewGarden(ownerID, ownerName string, mode Mode, seed uint32, nowSec int64) 
 
 	dayKey := floorDiv(nowSec, 86400)
 	s := &GardenState{
+		SchemaVersion: SchemaVersionV2,
 		OwnerID:       ownerID,
 		OwnerName:     ownerName,
 		Mode:          mode,
@@ -165,6 +216,22 @@ func NewGarden(ownerID, ownerName string, mode Mode, seed uint32, nowSec int64) 
 		DailyDayKey:              dayKey,
 		DailyQuests:              defaultDailyQuests(),
 		AppliedActionIDs:         []string{},
+		DecorsBag:                map[string]int{},
+		FloorDecors:              map[int][]string{},
+		BoostersBag:              map[string]int{},
+		ActiveBuffs:              &ActiveBuffsState{},
+		Campaign: &CampaignProgressState{
+			StarsByStage:         map[string]int{},
+			BestScoreByStage:     map[string]int{},
+			ClaimedChapterChests: map[string]bool{},
+		},
+		Streak: &StreakState{},
+		GardenPass: &GardenPassState{
+			ClaimedTiers: map[int]bool{},
+		},
+		AchievementsClaimed: map[string]bool{},
+		DailyChestsClaimed:  map[string]bool{},
+		VisitorClaims:       map[string]bool{},
 	}
 	s.Airship = generateAirshipOrder(s.GardenSeed, 1, s.UnlockedTiers, s.Machines)
 	s.ProsperityScore = ComputeProsperityScore(s)
@@ -177,31 +244,127 @@ func defaultDailyQuests() []DailyQuestState {
 		{ID: "water_plots", LabelVi: "Tưới nước 6 lượt", Target: 6, RewardGold: 160, RewardDust: 5, RewardGems: 1},
 		{ID: "craft_products", LabelVi: "Chế biến 2 đặc sản mây", Target: 2, RewardGold: 320, RewardDust: 8, RewardGems: 3},
 		{ID: "airship_crates", LabelVi: "Giao 3 kiện Khinh Khí Cầu", Target: 3, RewardGold: 450, RewardDust: 12, RewardGems: 4},
+		{ID: "help_or_pest", LabelVi: "Dọn sâu hoặc thăm hàng xóm 3 lần", Target: 3, RewardGold: 280, RewardDust: 8, RewardGems: 2},
+		{ID: "campaign_stage", LabelVi: "Hoàn thành 1 ải Hành Trình Mây", Target: 1, RewardGold: 400, RewardDust: 10, RewardGems: 3},
 	}
 }
 
-func (s *GardenState) activePetBonuses() (speedBps, mutBps, pestDefBps, stealDefBps, pestRewardBps, airshipBonusBps int) {
-	if s.ActivePetID == "" {
-		return
+type petBonuses struct {
+	speedBps        int
+	mutBps          int
+	pestDefBps      int
+	stealDefBps     int
+	goldBonusBps    int
+	xpBonusBps      int
+	autoWaterPlots  int
+	pestRewardBps   int
+	airshipBonusBps int
+}
+
+func (s *GardenState) activePetBonuses() petBonuses {
+	if s == nil || s.ActivePetID == "" {
+		return petBonuses{}
 	}
 	ps := s.Pets[s.ActivePetID]
 	spec, ok := PetByID[s.ActivePetID]
 	if !ok || ps == nil || !ps.Unlocked || ps.Stage < 1 {
-		return
+		return petBonuses{}
 	}
 	idx := ps.Stage - 1
 	if idx > 2 {
 		idx = 2
 	}
-	return spec.SpeedBps[idx], spec.MutBps[idx], spec.PestDefBps[idx], spec.StealDefBps[idx], spec.PestRewardBps, spec.AirshipBonusBps
+	return petBonuses{
+		speedBps:        spec.SpeedBps[idx],
+		mutBps:          spec.MutBps[idx],
+		pestDefBps:      spec.PestDefBps[idx],
+		stealDefBps:     spec.StealDefBps[idx],
+		goldBonusBps:    spec.GoldBonusBps[idx],
+		xpBonusBps:      spec.XPBonusBps[idx],
+		autoWaterPlots:  spec.AutoWaterPlots[idx],
+		pestRewardBps:   spec.PestRewardBps,
+		airshipBonusBps: spec.AirshipBonusBps,
+	}
 }
 
-func plotModifiers(plot PlotState) (speedBps, mutBps, pestDefBps, stealDefBps, goldBonusBps int) {
+type decorBonuses struct {
+	speedBps         int
+	waterBonusBps    int
+	goldBonusBps     int
+	xpBonusBps       int
+	mutBps           int
+	pestDefBps       int
+	stealDefBps      int
+	bonusDustHarvest int
+	airshipBonusBps  int
+}
+
+func (s *GardenState) decorBonusesForTier(tierIdx int) decorBonuses {
+	var out decorBonuses
+	if s == nil || len(s.FloorDecors) == 0 {
+		return out
+	}
+	for floorIdx, slots := range s.FloorDecors {
+		for _, id := range slots {
+			if id == "" {
+				continue
+			}
+			spec, ok := DecorByID[id]
+			if !ok {
+				continue
+			}
+			if spec.Scope == "global" || floorIdx == tierIdx {
+				out.speedBps += spec.SpeedBps
+				out.waterBonusBps += spec.WaterBonusBps
+				out.goldBonusBps += spec.GoldBonusBps
+				out.xpBonusBps += spec.XPBonusBps
+				out.mutBps += spec.MutBps
+				out.pestDefBps += spec.PestDefBps
+				out.stealDefBps += spec.StealDefBps
+				out.bonusDustHarvest += spec.BonusDustHarvest
+				out.airshipBonusBps += spec.AirshipBonusBps
+			}
+		}
+	}
+	return out
+}
+
+func (s *GardenState) globalAirshipDecorBonus() int {
+	total := 0
+	if s == nil || len(s.FloorDecors) == 0 {
+		return 0
+	}
+	for _, slots := range s.FloorDecors {
+		for _, id := range slots {
+			if id == "" {
+				continue
+			}
+			if spec, ok := DecorByID[id]; ok && spec.Scope == "global" {
+				total += spec.AirshipBonusBps
+			}
+		}
+	}
+	return total
+}
+
+type plotMods struct {
+	speedBps     int
+	mutBps       int
+	pestDefBps   int
+	stealDefBps  int
+	goldBonusBps int
+	xpBonusBps   int
+}
+
+func plotModifiers(plot PlotState) plotMods {
+	var m plotMods
 	if pot, ok := PotByID[plot.PotID]; ok {
-		speedBps += pot.SpeedBps
-		mutBps += pot.MutBps
-		pestDefBps += pot.PestDefBps
-		stealDefBps += pot.StealDefBps
+		m.speedBps += pot.SpeedBps
+		m.mutBps += pot.MutBps
+		m.pestDefBps += pot.PestDefBps
+		m.stealDefBps += pot.StealDefBps
+		m.goldBonusBps += pot.GoldBonusBps
+		m.xpBonusBps += pot.XPBonusBps
 	}
 	lvl := plot.PotLevel
 	if lvl < 0 {
@@ -210,22 +373,51 @@ func plotModifiers(plot PlotState) (speedBps, mutBps, pestDefBps, stealDefBps, g
 	if lvl > MaxPotLevel {
 		lvl = MaxPotLevel
 	}
-	speedBps += lvl * 500
-	mutBps += lvl * 60
-	goldBonusBps += lvl * 400
-	stealDefBps += lvl * 500
+	m.speedBps += lvl * 500
+	m.mutBps += lvl * 60
+	m.goldBonusBps += lvl * 400
+	m.stealDefBps += lvl * 500
 	if gem, ok := GemByID[plot.GemID]; ok {
-		speedBps += gem.SpeedBps
-		mutBps += gem.MutBps
-		pestDefBps += gem.PestDefBps
-		stealDefBps += gem.StealDefBps
+		m.speedBps += gem.SpeedBps
+		m.mutBps += gem.MutBps
+		m.pestDefBps += gem.PestDefBps
+		m.stealDefBps += gem.StealDefBps
 	}
-	return
+	return m
+}
+
+// TotalCampaignStars returns total earned campaign stars across all 18 stages.
+func (s *GardenState) TotalCampaignStars() int {
+	if s == nil || s.Campaign == nil {
+		return 0
+	}
+	total := 0
+	for _, st := range CampaignStageCatalog {
+		stars := s.Campaign.StarsByStage[st.ID]
+		if stars > 3 {
+			stars = 3
+		}
+		if stars > 0 {
+			total += stars
+		}
+	}
+	return total
+}
+
+func (s *GardenState) addMasteryPoints(delta int) {
+	if s == nil || delta <= 0 {
+		return
+	}
+	if s.GardenPass == nil {
+		s.GardenPass = &GardenPassState{ClaimedTiers: map[int]bool{}}
+	}
+	s.GardenPass.Points += delta
 }
 
 // AdvanceGarden steps the garden deterministically from fromSec to toSec along exact
-// WEATHER_CYCLE_SEC = 180 boundaries using pure integer math with remainder carry so
-// 1 big 72h jump produces bit-exact identical state to 1,000 incremental ticks.
+// WEATHER_CYCLE_SEC = 180 boundaries (and active weather override expiration) using pure
+// integer math with remainder carry so 1 big 72h jump produces bit-exact identical state
+// to 1,000 incremental ticks.
 func AdvanceGarden(s *GardenState, fromSec, toSec int64) {
 	if s == nil {
 		return
@@ -237,7 +429,12 @@ func AdvanceGarden(s *GardenState, fromSec, toSec int64) {
 		s.TimeScale = 1
 	}
 
-	petSpeed, petMut, petPestDef, _, _, _ := s.activePetBonuses()
+	pet := s.activePetBonuses()
+	var tierDecor [NumTiers]decorBonuses
+	for t := 0; t < NumTiers; t++ {
+		tierDecor[t] = s.decorBonusesForTier(t)
+	}
+
 	cur := fromSec
 	for cur < toSec {
 		epoch := floorDiv(cur, WeatherCycleSec)
@@ -248,11 +445,19 @@ func AdvanceGarden(s *GardenState, fromSec, toSec int64) {
 			stepEnd = nextBoundary
 			crossedBoundary = true
 		}
+		// Split cleanly at active weather override expiry so big jumps and small ticks never drift.
+		if s.ActiveBuffs != nil && s.ActiveBuffs.WeatherOverrideID != "" {
+			ovEnd := s.ActiveBuffs.WeatherOverrideUntilSec
+			if ovEnd > cur && ovEnd < stepEnd {
+				stepEnd = ovEnd
+				crossedBoundary = false
+			}
+		}
+
 		dt := stepEnd - cur
 		dtEff := dt * int64(s.TimeScale)
-		weather := WeatherAt(s.GardenSeed, cur)
+		weather := EffectiveWeatherAt(s, cur)
 
-		// Advance plots
 		unlockedSlots := s.UnlockedTiers * PlotsPerTier
 		if unlockedSlots > len(s.Plots) {
 			unlockedSlots = len(s.Plots)
@@ -266,14 +471,22 @@ func AdvanceGarden(s *GardenState, fromSec, toSec int64) {
 			if !ok || plant.GrowthSec <= 0 {
 				continue
 			}
-			if weather.AutoWater && pl.Progress < ProgressMax {
+			tierIdx := i / PlotsPerTier
+			if tierIdx >= NumTiers {
+				tierIdx = NumTiers - 1
+			}
+			tSpec := TierCatalog[tierIdx]
+			dBonus := tierDecor[tierIdx]
+
+			isStormOrRain := weather.ID == WeatherRainy || weather.ID == WeatherAuroraStorm
+			if pl.Progress < ProgressMax && (weather.AutoWater || (isStormOrRain && (tSpec.AutoWaterOnStorm || pl.PotID == "thunder_gold"))) {
 				pl.Watered = true
 			}
 			if pl.Progress < ProgressMax {
-				potSpeed, potMut, _, _, _ := plotModifiers(*pl)
+				pm := plotModifiers(*pl)
 				waterBonus := 0
 				if pl.Watered {
-					waterBonus = WateredSpeedBps
+					waterBonus = WateredSpeedBps + dBonus.waterBonusBps
 				}
 				pestPenalty := 0
 				switch pl.Pest {
@@ -282,7 +495,7 @@ func AdvanceGarden(s *GardenState, fromSec, toSec int64) {
 				case PestCrow:
 					pestPenalty = CrowPenaltyBps
 				}
-				effSpeed := weather.SpeedBps + potSpeed + petSpeed + waterBonus - pestPenalty
+				effSpeed := weather.SpeedBps + pm.speedBps + pet.speedBps + tSpec.SpeedBps + dBonus.speedBps + waterBonus - pestPenalty
 				if effSpeed < MinEffSpeedBps {
 					effSpeed = MinEffSpeedBps
 				}
@@ -294,18 +507,21 @@ func AdvanceGarden(s *GardenState, fromSec, toSec int64) {
 					if nextProg >= ProgressMax {
 						pl.Progress = ProgressMax
 						pl.ProgressRem = 0
-						rollPlotMutation(s.GardenSeed, pl, plant, weather, potMut+petMut, epoch)
+						bonusMut := pm.mutBps + pet.mutBps + tSpec.MutBps + dBonus.mutBps
+						rollPlotMutation(s.GardenSeed, pl, plant, weather, bonusMut, epoch, s.ActivePetID)
 					} else {
 						pl.Progress = int(nextProg)
 					}
 				}
 			}
 
-			// Deterministic pest spawn strictly on crossed epoch boundary.
-			if crossedBoundary && pl.Pest == PestNone && pl.Progress >= 2000 && pl.Progress < 9500 {
-				_, _, potPestDef, _, _ := plotModifiers(*pl)
+			// Deterministic pest spawn strictly on crossed 180s epoch boundary.
+			pestWarded := s.ActiveBuffs != nil && stepEnd <= s.ActiveBuffs.PestWardUntilSec
+			if crossedBoundary && !pestWarded && pl.Pest == PestNone && pl.Progress >= 2000 && pl.Progress < 9500 {
+				pm := plotModifiers(*pl)
 				basePest := (1400 * weather.PestBps) / 10000
-				chance := basePest - (potPestDef+petPestDef)/2
+				totalPestDef := pm.pestDefBps + pet.pestDefBps + tSpec.PestDefBps + dBonus.pestDefBps
+				chance := basePest - totalPestDef/2
 				if chance < 0 {
 					chance = 0
 				}
@@ -322,6 +538,18 @@ func AdvanceGarden(s *GardenState, fromSec, toSec int64) {
 							pl.Pest = PestCrow
 						}
 					}
+				}
+			}
+		}
+
+		// Sakura Bunny deterministic auto-water strictly on crossed 180s boundary.
+		if crossedBoundary && pet.autoWaterPlots > 0 {
+			rem := pet.autoWaterPlots
+			for i := 0; i < unlockedSlots && rem > 0; i++ {
+				pl := &s.Plots[i]
+				if pl.PlantID != "" && !pl.Watered && pl.Progress < ProgressMax {
+					pl.Watered = true
+					rem--
 				}
 			}
 		}
@@ -353,31 +581,46 @@ func AdvanceGarden(s *GardenState, fromSec, toSec int64) {
 		cur = stepEnd
 	}
 
+	// Clean up expired timed buffs deterministically at toSec.
+	if s.ActiveBuffs != nil {
+		if s.ActiveBuffs.WeatherOverrideID != "" && toSec >= s.ActiveBuffs.WeatherOverrideUntilSec {
+			s.ActiveBuffs.WeatherOverrideID = ""
+			s.ActiveBuffs.WeatherOverrideUntilSec = 0
+		}
+		if s.ActiveBuffs.PestWardUntilSec > 0 && toSec >= s.ActiveBuffs.PestWardUntilSec {
+			s.ActiveBuffs.PestWardUntilSec = 0
+		}
+	}
+
 	s.LastTickSec = toSec
-	s.Weather = WeatherAt(s.GardenSeed, toSec)
+	s.Weather = EffectiveWeatherAt(s, toSec)
 	s.MarketEpoch = floorDiv(toSec, MarketEpochSec)
 
-	// Reset daily quests on UTC day rollover.
+	// Reset daily quests & daily chests on UTC day rollover.
 	dayKey := floorDiv(toSec, 86400)
 	if dayKey > s.DailyDayKey {
 		s.DailyDayKey = dayKey
 		s.DailyQuests = defaultDailyQuests()
+		s.DailyChestsClaimed = map[string]bool{}
 	}
 
 	s.enforceInvariants()
 	s.ProsperityScore = ComputeProsperityScore(s)
 }
 
-func rollPlotMutation(seed uint32, pl *PlotState, plant PlantSpec, weather WeatherSpec, bonusMutBps int, epoch int64) {
+func rollPlotMutation(seed uint32, pl *PlotState, plant PlantSpec, weather WeatherSpec, bonusMutBps int, epoch int64, activePetID string) {
 	if pl.Mutation != MutationNone {
 		return
 	}
 	totalMut := plant.BaseMutBps + weather.MutBonusBps + bonusMutBps
+	if pl.BoostMut {
+		totalMut += 3500
+	}
 	if totalMut < 0 {
 		totalMut = 0
 	}
-	if totalMut > 8500 {
-		totalMut = 8500
+	if totalMut > 9500 {
+		totalMut = 9500
 	}
 	salt := uint32(pl.PlotIndex+1)*1009 ^ uint32(pl.PlantSeq)*65537 ^ uint32(epoch)
 	h := SkyHash32(seed, salt)
@@ -391,13 +634,17 @@ func rollPlotMutation(seed uint32, pl *PlotState, plant PlantSpec, weather Weath
 		if band > 84 {
 			band = 84
 		}
-	} else if weather.ID == WeatherMeteorShower {
+	} else if weather.ID == WeatherMeteorShower || weather.ID == WeatherAuroraStorm {
 		band += 20
 		if band > 99 {
 			band = 99
 		}
 	}
+	tierIdx := pl.PlotIndex / PlotsPerTier
+	prismEligible := tierIdx >= 7 || weather.ID == WeatherAuroraStorm || pl.BoostMut || activePetID == "star_phoenix"
 	switch {
+	case prismEligible && band >= 92:
+		pl.Mutation = MutationPrism
 	case band >= 85:
 		pl.Mutation = MutationNebula
 	case band >= 55:
@@ -408,6 +655,9 @@ func rollPlotMutation(seed uint32, pl *PlotState, plant PlantSpec, weather Weath
 }
 
 func (s *GardenState) enforceInvariants() {
+	if s.SchemaVersion < SchemaVersionV2 {
+		s.SchemaVersion = SchemaVersionV2
+	}
 	if s.Gold < 0 {
 		s.Gold = 0
 	}
@@ -436,6 +686,8 @@ func (s *GardenState) enforceInvariants() {
 	sanitizeCountMap(s.SparePots)
 	sanitizeCountMap(s.GemsBag)
 	sanitizeCountMap(s.Products)
+	sanitizeCountMap(s.DecorsBag)
+	sanitizeCountMap(s.BoostersBag)
 	for i := range s.Plots {
 		if s.Plots[i].PotLevel < 0 {
 			s.Plots[i].PotLevel = 0
@@ -449,6 +701,9 @@ func (s *GardenState) enforceInvariants() {
 		if s.Plots[i].Progress > ProgressMax {
 			s.Plots[i].Progress = ProgressMax
 		}
+	}
+	if s.ActiveBuffs != nil && s.ActiveBuffs.LuckyEnhanceCharges < 0 {
+		s.ActiveBuffs.LuckyEnhanceCharges = 0
 	}
 }
 
@@ -519,7 +774,7 @@ func generateAirshipOrder(seed uint32, orderSeq int, unlockedTiers int, machines
 		kind     string
 		baseSell int
 	}
-	pool := make([]cand, 0, 24)
+	pool := make([]cand, 0, 36)
 	for _, p := range PlantCatalog {
 		if !p.IsHybrid && p.Tier <= maxTier {
 			pool = append(pool, cand{id: p.ID, kind: "crop", baseSell: p.BaseSell})
@@ -602,10 +857,51 @@ func (s *GardenState) Clone() *GardenState {
 	cp.ClaimedAlmanacMilestones = cloneBoolMap(s.ClaimedAlmanacMilestones)
 	cp.DailyQuests = slices.Clone(s.DailyQuests)
 	cp.AppliedActionIDs = slices.Clone(s.AppliedActionIDs)
+
+	// Deep-copy v2 extension fields.
+	cp.DecorsBag = cloneIntMap(s.DecorsBag)
+	if s.FloorDecors != nil {
+		cp.FloorDecors = make(map[int][]string, len(s.FloorDecors))
+		for k, v := range s.FloorDecors {
+			cp.FloorDecors[k] = slices.Clone(v)
+		}
+	}
+	cp.BoostersBag = cloneIntMap(s.BoostersBag)
+	if s.ActiveBuffs != nil {
+		ab := *s.ActiveBuffs
+		cp.ActiveBuffs = &ab
+	}
+	if s.Campaign != nil {
+		cp.Campaign = &CampaignProgressState{
+			StarsByStage:         cloneIntMap(s.Campaign.StarsByStage),
+			BestScoreByStage:     cloneIntMap(s.Campaign.BestScoreByStage),
+			ClaimedChapterChests: cloneBoolMap(s.Campaign.ClaimedChapterChests),
+		}
+	}
+	if s.Streak != nil {
+		st := *s.Streak
+		cp.Streak = &st
+	}
+	if s.GardenPass != nil {
+		claimed := make(map[int]bool, len(s.GardenPass.ClaimedTiers))
+		for k, v := range s.GardenPass.ClaimedTiers {
+			claimed[k] = v
+		}
+		cp.GardenPass = &GardenPassState{
+			Points:       s.GardenPass.Points,
+			ClaimedTiers: claimed,
+		}
+	}
+	cp.AchievementsClaimed = cloneBoolMap(s.AchievementsClaimed)
+	cp.DailyChestsClaimed = cloneBoolMap(s.DailyChestsClaimed)
+	cp.VisitorClaims = cloneBoolMap(s.VisitorClaims)
 	return &cp
 }
 
 func cloneIntMap(src map[string]int) map[string]int {
+	if src == nil {
+		return nil
+	}
 	out := make(map[string]int, len(src))
 	for k, v := range src {
 		out[k] = v
@@ -614,6 +910,9 @@ func cloneIntMap(src map[string]int) map[string]int {
 }
 
 func cloneBoolMap(src map[string]bool) map[string]bool {
+	if src == nil {
+		return nil
+	}
 	out := make(map[string]bool, len(src))
 	for k, v := range src {
 		out[k] = v

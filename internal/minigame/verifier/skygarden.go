@@ -40,7 +40,7 @@ func VerifySkyGardenMatch(rg *skygarden.RoomGameState, durationSec int, now time
 			humanCount++
 		}
 		g := p.Garden
-		if g == nil || g.Gold < 0 || g.StarDust < 0 || g.Gems < 0 || g.Level < 1 || g.UnlockedTiers < 1 || g.UnlockedTiers > skygarden.NumTiers {
+		if g == nil || g.Gold < 0 || g.StarDust < 0 || g.Gems < 0 || g.Level < 1 || g.UnlockedTiers < 1 || g.UnlockedTiers > skygarden.NumTiers || len(g.Plots) != skygarden.TotalPlots {
 			gardensOK = false
 			gardensDetail = fmt.Sprintf("player %s invalid garden state", p.ID)
 			break
@@ -169,14 +169,14 @@ func VerifySkyGardenSolo(in SkyGardenSoloVerifyInput, now time.Time) VerifiedMat
 	addCheck(&checks, &violations, "mode_valid", skygarden.IsValidMode(in.Mode),
 		fmt.Sprintf("mode=%s", in.Mode))
 
-	metricsOK := in.ProsperityScore >= 0 && in.ProsperityScore <= 2_000_000 &&
-		in.Gold >= 0 && in.Gold <= 50_000_000 &&
-		in.Level >= 1 && in.Level <= 200 &&
-		in.TotalHarvests >= 0 && in.TotalHarvests <= 100_000 &&
+	metricsOK := in.ProsperityScore >= 0 && in.ProsperityScore <= 8_000_000 &&
+		in.Gold >= 0 && in.Gold <= 80_000_000 &&
+		in.Level >= 1 && in.Level <= 300 &&
+		in.TotalHarvests >= 0 && in.TotalHarvests <= 250_000 &&
 		in.RareHarvests >= 0 && in.RareHarvests <= in.TotalHarvests &&
-		in.HybridsBred >= 0 && in.HybridsBred <= 50_000 &&
-		in.ProductsCrafted >= 0 && in.ProductsCrafted <= 100_000 &&
-		in.AirshipsLaunched >= 0 && in.AirshipsLaunched <= 50_000 &&
+		in.HybridsBred >= 0 && in.HybridsBred <= 100_000 &&
+		in.ProductsCrafted >= 0 && in.ProductsCrafted <= 250_000 &&
+		in.AirshipsLaunched >= 0 && in.AirshipsLaunched <= 100_000 &&
 		in.PeakPotLevel >= 0 && in.PeakPotLevel <= skygarden.MaxPotLevel
 	addCheck(&checks, &violations, "metrics_plausible", metricsOK,
 		fmt.Sprintf("score=%d gold=%d lvl=%d harvests=%d rare=%d pot=%d",
