@@ -620,6 +620,8 @@ type GardenActionPayload struct {
 	AchievementID string `json:"achievementId,omitempty"`
 	ChestID       string `json:"chestId,omitempty"`
 	OfferIndex    *int   `json:"offerIndex,omitempty"`
+	// AtSec is when the player really acted. Clients send it for actions made while disconnected.
+	AtSec int64 `json:"atSec,omitempty"`
 }
 
 // GardenActionResult summarizes the outcome of one applied action.

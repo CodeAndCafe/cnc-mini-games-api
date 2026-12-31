@@ -202,6 +202,18 @@ func getSkyGarden(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 	})
 }
 
+const maxSkyGardenReplaySec = 3 * 24 * 60 * 60
+
+// skyGardenActionTime returns when an action takes effect. Actions made while disconnected are
+// replayed at their own time, so seeds planted offline grow as they did on the player's screen.
+// The engine never goes back before the garden's last tick, so this grants no extra time.
+func skyGardenActionTime(atSec, nowSec int64) int64 {
+	if atSec <= 0 || atSec >= nowSec {
+		return nowSec
+	}
+	return max(atSec, nowSec-maxSkyGardenReplaySec)
+}
+
 // POST /api/minigames/skygarden/garden/action
 func postSkyGardenAction(w http.ResponseWriter, r *http.Request, st *state.AppState) {
 	if !allowLimit(w, r, st, "mg:skygarden:garden:action", 180, time.Minute) {
@@ -219,15 +231,16 @@ func postSkyGardenAction(w http.ResponseWriter, r *http.Request, st *state.AppSt
 
 	mgr := skyGardenManagerForState(st)
 	nowSec := mgr.nowUTC().Unix()
+	atSec := skyGardenActionTime(body.AtSec, nowSec)
 
 	mgr.gardenMu.Lock()
-	g, loadErr := loadOrCreateCallerGardenLocked(r.Context(), st, mgr, ident, nowSec)
+	g, loadErr := loadOrCreateCallerGardenLocked(r.Context(), st, mgr, ident, atSec)
 	if loadErr != nil {
 		mgr.gardenMu.Unlock()
 		loadErr.WriteResponse(w)
 		return
 	}
-	res, err := skygarden.ApplyAction(g, body, nowSec)
+	res, err := skygarden.ApplyAction(g, body, atSec)
 	if err != nil {
 		mgr.gardenMu.Unlock()
 		mapSkyGardenEngineError(err).WriteResponse(w)
@@ -242,6 +255,7 @@ func postSkyGardenAction(w http.ResponseWriter, r *http.Request, st *state.AppSt
 	}
 	snap := g.Clone()
 	mgr.gardenMu.Unlock()
+	skygarden.AdvanceGarden(snap, snap.LastTickSec, nowSec)
 
 	apperr.SetCacheControl(w, apperr.CacheControlPrivateNoStore)
 	apperr.WriteExpressJSON(w, http.StatusOK, skyGardenGardenActionResponse{

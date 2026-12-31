@@ -764,6 +764,19 @@ func ComputeProsperityScore(s *GardenState) int {
 	return score
 }
 
+// canGrowIngredients reports whether everything a product needs can be planted from
+// shop seeds on the unlocked tiers. Hybrids need the breeding bench first, so an
+// airship never asks for goods made of them.
+func canGrowIngredients(pr ProductSpec, maxTier int) bool {
+	for id := range pr.Ingredients {
+		p, ok := PlantByID[id]
+		if !ok || p.IsHybrid || p.Tier > maxTier {
+			return false
+		}
+	}
+	return true
+}
+
 func generateAirshipOrder(seed uint32, orderSeq int, unlockedTiers int, machines map[string]*MachineState) AirshipOrder {
 	maxTier := unlockedTiers - 1
 	if maxTier < 0 {
@@ -781,7 +794,7 @@ func generateAirshipOrder(seed uint32, orderSeq int, unlockedTiers int, machines
 		}
 	}
 	for _, pr := range ProductCatalog {
-		if ms := machines[pr.MachineID]; ms != nil && ms.Owned {
+		if ms := machines[pr.MachineID]; ms != nil && ms.Owned && canGrowIngredients(pr, maxTier) {
 			pool = append(pool, cand{id: pr.ID, kind: "product", baseSell: pr.BaseSell})
 		}
 	}
