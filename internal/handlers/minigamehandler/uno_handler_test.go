@@ -376,7 +376,15 @@ func TestUnoOnline2PLifecycleZeroLeakSSEAndGuestClaim(t *testing.T) {
 	}
 
 	// 8. Stop SSE streams and verify EVERY SINGLE SSE frame preserved per-viewer isolation & myActorId!
-	time.Sleep(sseSettle)
+	// Wake-ups that arrive together share one frame, so wait for the final state instead of counting frames.
+	hasFinal := func(rec *threadSafeRecorder) bool {
+		return strings.Contains(rec.BodyString(), `"status":"finished"`)
+	}
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		if hasFinal(p1SSE) && hasFinal(p2SSE) && hasFinal(specSSE) {
+			break
+		}
+	}
 	cancelSSE()
 	sseWG.Wait()
 
@@ -384,8 +392,13 @@ func TestUnoOnline2PLifecycleZeroLeakSSEAndGuestClaim(t *testing.T) {
 	p2Frames := parseUnoSSEFrames(t, p2SSE.BodyString())
 	specFrames := parseUnoSSEFrames(t, specSSE.BodyString())
 
-	if len(p1Frames) < 3 || len(p2Frames) < 3 || len(specFrames) < 3 {
-		t.Fatalf("expected >= 3 SSE frames per stream, got p1=%d p2=%d spec=%d", len(p1Frames), len(p2Frames), len(specFrames))
+	for viewer, frames := range map[string][]struct {
+		Event string
+		Env   unoSSEEnvelope
+	}{"p1": p1Frames, "p2": p2Frames, "spectator": specFrames} {
+		if len(frames) < 2 || frames[0].Event != "connected" || frames[len(frames)-1].Env.Room.Status != "finished" {
+			t.Fatalf("%s: expected a connected frame first and the finished state last, got %d frames", viewer, len(frames))
+		}
 	}
 	for i, f := range p1Frames {
 		if f.Env.Room.MyActorID == nil || *f.Env.Room.MyActorID != p1ID.String() {
