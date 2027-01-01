@@ -45,8 +45,14 @@ jobs:
         env:
           CGO_ENABLED: "0"
         run: |
+          set -o pipefail
           go test -v ./internal/minigame/verifier/...
-          go test ./...
+          # Repeat failures as annotations, so the run page names the test without opening the log.
+          go test ./... 2>&1 | tee "${RUNNER_TEMP}/go-test.log" || {
+            grep -E '^[[:space:]]*--- FAIL|_test\.go:[0-9]+:|^panic:' "${RUNNER_TEMP}/go-test.log" | head -n 9 |
+              while IFS= read -r line; do echo "::error title=go test::${line}"; done
+            exit 1
+          }
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
