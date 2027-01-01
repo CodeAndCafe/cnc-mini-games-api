@@ -20,6 +20,10 @@ import (
 	"github.com/CodeAndCafe/cnc-mini-games-api/internal/state"
 )
 
+// sseSettle is how long tests let open streams subscribe or drain before they go on.
+// Shorter waits lost frames on busy CI runners.
+const sseSettle = 300 * time.Millisecond
+
 type gameTestSpec struct {
 	name             string
 	basePath         string

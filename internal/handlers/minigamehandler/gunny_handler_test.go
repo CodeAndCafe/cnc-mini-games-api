@@ -61,7 +61,7 @@ func TestGunnyOnlinePvPLobbyLoadoutJoinStartActionSSEAndLeave(t *testing.T) {
 		defer close(sseDone)
 		mux.ServeHTTP(sseRec, sseReq)
 	}()
-	time.Sleep(40 * time.Millisecond)
+	time.Sleep(sseSettle)
 
 	// 4. P2 joins by 6-char room code!
 	recJoin := doJSON(t, mux, http.MethodPost, "/api/minigames/gunny/rooms/"+created.Room.RoomCode+"/join", map[string]any{
@@ -152,7 +152,7 @@ func TestGunnyOnlinePvPLobbyLoadoutJoinStartActionSSEAndLeave(t *testing.T) {
 
 	// Verify SSE received connected + state_update frames, and that broadcast state_update
 	// frames NEVER leak another caller's myActorId onto subscribers!
-	time.Sleep(50 * time.Millisecond)
+	time.Sleep(sseSettle)
 	cancelSSE()
 	<-sseDone
 	sseBody := sseRec.Body.String()

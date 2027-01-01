@@ -169,7 +169,7 @@ func TestMonopolyLaggedSSEEmitsDirectSnapshotAndDTOStabilityAndCaching(t *testin
 		)
 	}()
 
-	time.Sleep(30 * time.Millisecond)
+	time.Sleep(sseSettle)
 	cancel()
 	<-done
 

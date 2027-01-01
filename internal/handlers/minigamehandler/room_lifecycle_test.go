@@ -264,7 +264,7 @@ func TestWaitingRoomSSEDisconnectGraceMultiTabReconnectAndHostTransferAllFourGam
 				t.Fatalf("expected host transfer to P2, got %+v", afterTransfer)
 			}
 
-			time.Sleep(30 * time.Millisecond)
+			time.Sleep(sseSettle)
 			if !strings.Contains(p2Rec.BodyString(), "event: state_update") {
 				t.Fatalf("expected P2 SSE to receive state_update on host transfer, got %q", p2Rec.BodyString())
 			}

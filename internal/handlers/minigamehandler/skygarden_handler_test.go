@@ -142,7 +142,11 @@ func TestSkyGardenPersistentGardenAndNeighborSocialInteractions(t *testing.T) {
 		pl.Pest = skygarden.PestBug
 		pl.StealLocked = false
 		pl.StolenCount = 0
+		// The pet, pot and decor each add a chance to catch the thief; drop them all so the steal is certain.
 		p1Mem.Garden.ActivePetID = ""
+		p1Mem.Garden.FloorDecors = nil
+		pl.PotID = ""
+		pl.PotLevel = 0
 	}
 	mgr.gardenMu.Unlock()
 

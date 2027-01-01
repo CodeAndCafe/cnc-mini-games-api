@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 	"time"
 
@@ -290,7 +291,7 @@ func TestArcadeLeaderboardAndProfileRanksHandlers(t *testing.T) {
 
 		// 3) Guest via ?guestToken= query param
 		rrGuestQ := httptest.NewRecorder()
-		mux.ServeHTTP(rrGuestQ, httptest.NewRequest(http.MethodGet, "/api/minigames/profile/ranks?guestToken="+guestToken, nil))
+		mux.ServeHTTP(rrGuestQ, httptest.NewRequest(http.MethodGet, "/api/minigames/profile/ranks?guestToken="+url.QueryEscape(guestToken), nil))
 		var gQResp mgmodel.ProfileRanksResponse
 		_ = json.Unmarshal(rrGuestQ.Body.Bytes(), &gQResp)
 		if gQResp.Overall == nil || gQResp.Overall.PlayerID != guestID.String() || len(gQResp.Games) != len(mgmodel.PublicArcadeGames) {

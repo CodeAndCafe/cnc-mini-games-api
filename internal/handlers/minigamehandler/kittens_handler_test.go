@@ -295,7 +295,7 @@ func TestKittensOnline2PLifecycleZeroLeakSSEAndGuestClaim(t *testing.T) {
 	}
 
 	// Let SSE subscribers drain final state_update, then cancel streams cleanly.
-	time.Sleep(80 * time.Millisecond)
+	time.Sleep(sseSettle)
 	cancelSSE()
 	sseWG.Wait()
 

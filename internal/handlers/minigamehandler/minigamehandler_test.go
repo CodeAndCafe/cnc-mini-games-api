@@ -240,7 +240,7 @@ func TestOnlineRoomJoinStartActionStepAIAndSSEStream(t *testing.T) {
 	}()
 
 	// Wait briefly for SSE subscriber to attach and emit `event: connected`.
-	time.Sleep(40 * time.Millisecond)
+	time.Sleep(sseSettle)
 
 	// 4. P2 joins by 6-char room code!
 	recJoin := doJSON(t, mux, http.MethodPost, "/api/minigames/monopoly/rooms/"+env.Room.Code+"/join", map[string]any{
@@ -269,7 +269,7 @@ func TestOnlineRoomJoinStartActionStepAIAndSSEStream(t *testing.T) {
 	}
 
 	// Allow SSE goroutine to flush state_update frames, then close stream cleanly.
-	time.Sleep(50 * time.Millisecond)
+	time.Sleep(sseSettle)
 	cancelSSE()
 	<-sseDone
 

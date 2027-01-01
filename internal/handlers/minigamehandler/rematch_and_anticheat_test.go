@@ -197,7 +197,7 @@ func TestMonopolySoloAndPvPRematchAndFinishedLeave(t *testing.T) {
 		t.Fatalf("expected p2 convergence to %s with 2 players, got %s (%d players)", rem1.RematchRoomID, rem2.RematchRoomID, len(rem2.Room.Players))
 	}
 
-	time.Sleep(40 * time.Millisecond)
+	time.Sleep(sseSettle)
 	sseCancel()
 	<-sseDone
 	sseBody := sseRec.Body.String()
@@ -366,7 +366,7 @@ func TestGunnyRematchStealthAntiCheatReplayAndDraw(t *testing.T) {
 	if rem1.RematchRoomID == "" || rem1.RematchRoomID != rem2.RematchRoomID || rem2.Room.Status != "waiting" || len(rem2.Room.Players) != 2 {
 		t.Fatalf("gunny pvp rematch convergence failed: rem1=%+v rem2=%+v", rem1, rem2)
 	}
-	time.Sleep(40 * time.Millisecond)
+	time.Sleep(sseSettle)
 	sseCancel()
 	<-sseDone
 	if !strings.Contains(sseRec.Body.String(), "event: rematch") {
@@ -451,7 +451,7 @@ func TestUnoRematchNextRoundGuardSSEEmoteAndFinishedLeave(t *testing.T) {
 	if recEmote.Code != http.StatusOK {
 		t.Fatalf("uno emote = %d %s", recEmote.Code, recEmote.Body.String())
 	}
-	time.Sleep(30 * time.Millisecond)
+	time.Sleep(sseSettle)
 
 	// Put game in PhaseRoundOver and verify non-host p2 is rejected 403 on next_round.
 	mgr := unoManagerForState(st)
@@ -501,7 +501,7 @@ func TestUnoRematchNextRoundGuardSSEEmoteAndFinishedLeave(t *testing.T) {
 		t.Fatalf("uno pvp rematch convergence failed: rem1=%+v rem2=%+v", rem1, rem2)
 	}
 
-	time.Sleep(40 * time.Millisecond)
+	time.Sleep(sseSettle)
 	sseCancel()
 	<-sseDone
 	sseBody := sseRec.Body.String()
@@ -552,7 +552,7 @@ func TestUnoRematchNextRoundGuardSSEEmoteAndFinishedLeave(t *testing.T) {
 	m2Body := map[string]any{"action": "draw_card"}
 	switch soloRem.Room.GameState.Phase {
 	case uno.PhaseAwaitingColor:
-		m2Body = map[string]any{"action": "select_color", "chosenColor": "RED"}
+		m2Body = map[string]any{"action": "select_color", "chosenColor": "R"}
 	case uno.PhaseAwaitingChallenge:
 		m2Body = map[string]any{"action": "accept_draw4"}
 	}
@@ -712,7 +712,7 @@ func TestKittensRematchBlindCurseAntiCheatSSEEmoteAndFinishedLeave(t *testing.T)
 	if recKittenEmote.Code != http.StatusOK {
 		t.Fatalf("kittens send_emote = %d %s", recKittenEmote.Code, recKittenEmote.Body.String())
 	}
-	time.Sleep(30 * time.Millisecond)
+	time.Sleep(sseSettle)
 
 	pvpRm := mgr.getRoom(pvpID)
 	pvpRm.mu.Lock()
@@ -736,7 +736,7 @@ func TestKittensRematchBlindCurseAntiCheatSSEEmoteAndFinishedLeave(t *testing.T)
 		t.Fatalf("kittens pvp rematch convergence failed: rem1=%+v rem2=%+v", rem1, rem2)
 	}
 
-	time.Sleep(40 * time.Millisecond)
+	time.Sleep(sseSettle)
 	sseCancel()
 	<-sseDone
 	sseBody := sseRec.Body.String()

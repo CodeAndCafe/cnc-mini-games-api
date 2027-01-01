@@ -167,7 +167,7 @@ func TestUnoOnline2PLifecycleZeroLeakSSEAndGuestClaim(t *testing.T) {
 	startSSE(p1SSE, "?token="+url.QueryEscape(p1JWT))
 	startSSE(p2SSE, "?token="+url.QueryEscape(p2JWT))
 	startSSE(specSSE, "?token="+url.QueryEscape(specJWT))
-	time.Sleep(50 * time.Millisecond)
+	time.Sleep(sseSettle)
 
 	// 5. P1 starts the match + P2 sends a cosmetic emote!
 	recStart := doJSON(t, mux, http.MethodPost, "/api/minigames/uno/rooms/"+created.Room.ID+"/start", map[string]any{}, p1Hdrs)
@@ -181,7 +181,7 @@ func TestUnoOnline2PLifecycleZeroLeakSSEAndGuestClaim(t *testing.T) {
 	if recEmote.Code != http.StatusOK {
 		t.Fatalf("send_emote = %d %s", recEmote.Code, recEmote.Body.String())
 	}
-	time.Sleep(60 * time.Millisecond)
+	time.Sleep(sseSettle)
 
 	// 6. CRITICAL ZERO-LEAK AUDIT on initial deal (HTTP GET + SSE raw wire bytes)!
 	mgr := unoManagerForState(st)
@@ -376,7 +376,7 @@ func TestUnoOnline2PLifecycleZeroLeakSSEAndGuestClaim(t *testing.T) {
 	}
 
 	// 8. Stop SSE streams and verify EVERY SINGLE SSE frame preserved per-viewer isolation & myActorId!
-	time.Sleep(60 * time.Millisecond)
+	time.Sleep(sseSettle)
 	cancelSSE()
 	sseWG.Wait()
 
