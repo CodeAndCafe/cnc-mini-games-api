@@ -70,6 +70,10 @@ func NormalizeRauthyIssuer(raw string) string {
 // DefaultMobileReleaseS3Key is the default S3 object key for the Android release manifest inside the shared cnc-blog bucket.
 const DefaultMobileReleaseS3Key = "releases/android/mini-games/latest.json"
 
+// DefaultMobileReleaseManifestURL is the public copy of the same manifest. It is read when no S3_*
+// credentials are configured, so GET /api/mobile-app/release works without any extra setup.
+const DefaultMobileReleaseManifestURL = "https://s3.codeandcafe.com/cnc-blog/" + DefaultMobileReleaseS3Key
+
 // NormalizeHTTPURL validates and normalizes an http:// or https:// URL with a host,
 // stripping surrounding JS whitespace and trailing slashes.
 func NormalizeHTTPURL(raw string) (string, bool) {
@@ -448,8 +452,9 @@ func FromEnvWithLookup(lookup LookupFunc) *AppConfig {
 		}
 	}
 
-	mobileReleaseManifestURL := ""
-	if rawURL, ok := lookup("MOBILE_RELEASE_MANIFEST_URL"); ok {
+	mobileReleaseManifestURL := DefaultMobileReleaseManifestURL
+	if rawURL, ok := lookup("MOBILE_RELEASE_MANIFEST_URL"); ok && trimJSWhitespace(rawURL) != "" {
+		mobileReleaseManifestURL = ""
 		if normURL, valid := NormalizeHTTPSURL(rawURL); valid {
 			mobileReleaseManifestURL = normURL
 		}

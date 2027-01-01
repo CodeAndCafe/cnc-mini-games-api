@@ -122,7 +122,7 @@ func TestS3AndMobileReleaseConfigValidation(t *testing.T) {
 		}
 	}
 
-	// Default mobile release S3 key and empty manifest URL when unset.
+	// Default mobile release S3 key and public manifest URL when unset.
 	defCfg := FromEnvWithLookup(mapLookup(baseProd()))
 	if defCfg.S3 != nil {
 		t.Fatalf("expected nil S3 when unset, got %+v", defCfg.S3)
@@ -130,8 +130,22 @@ func TestS3AndMobileReleaseConfigValidation(t *testing.T) {
 	if defCfg.MobileReleaseS3Key != DefaultMobileReleaseS3Key {
 		t.Fatalf("default MobileReleaseS3Key = %q, want %q", defCfg.MobileReleaseS3Key, DefaultMobileReleaseS3Key)
 	}
-	if defCfg.MobileReleaseManifestURL != "" {
-		t.Fatalf("default MobileReleaseManifestURL = %q, want empty", defCfg.MobileReleaseManifestURL)
+	if defCfg.MobileReleaseManifestURL != DefaultMobileReleaseManifestURL {
+		t.Fatalf("default MobileReleaseManifestURL = %q, want %q", defCfg.MobileReleaseManifestURL, DefaultMobileReleaseManifestURL)
+	}
+
+	// docker-compose passes unset variables as empty strings: same default.
+	blank := baseProd()
+	blank["MOBILE_RELEASE_MANIFEST_URL"] = " "
+	if got := FromEnvWithLookup(mapLookup(blank)).MobileReleaseManifestURL; got != DefaultMobileReleaseManifestURL {
+		t.Fatalf("blank MOBILE_RELEASE_MANIFEST_URL = %q, want %q", got, DefaultMobileReleaseManifestURL)
+	}
+
+	// A value that is not https must not fall back silently to the default.
+	insecure := baseProd()
+	insecure["MOBILE_RELEASE_MANIFEST_URL"] = "http://s3.codeandcafe.com/latest.json"
+	if got := FromEnvWithLookup(mapLookup(insecure)).MobileReleaseManifestURL; got != "" {
+		t.Fatalf("insecure MOBILE_RELEASE_MANIFEST_URL = %q, want empty", got)
 	}
 
 	// Partial S3_* config in production must fail closed.
